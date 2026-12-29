@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Owner Dashboard | Rank Room</title>
+  <link rel="icon" type="image/svg+xml" href="../favicon.svg" />
+  <link rel="stylesheet" href="../style.css" />
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.0/css/all.min.css" />
+</head>
+<body>
+  <div class="app-page">
+    <aside class="app-sidebar" id="sidebar">
+      <div class="app-brand">
+        <a href="../index.html" class="logo"><span class="logo-icon">RR</span> RankRoom.</a>
+        <button type="button" class="sidebar-close" onclick="toggleSidebar()"><i class="fa-solid fa-xmark"></i></button>
+      </div>
+      <div class="workspace-box">
+        <label for="workspaceSelect">Active Workspace</label>
+        <select id="workspaceSelect"></select>
+      </div>
+      <nav id="sidebarNav" class="sidebar-nav"></nav>
+      <div class="sidebar-bottom">
+        <div class="user-avatar" id="sidebarAvatar">RR</div>
+        <div>
+          <strong id="sidebarUser" style="font-size:12px;display:block;">User</strong>
+          <span id="sidebarRole" style="font-size:11px;color:var(--text);">Institute Owner</span>
+        </div>
+      </div>
+    </aside>
+
+    <section class="app-content">
+      <header class="app-topbar">
+        <div class="topbar-left">
+          <button type="button" class="menu-toggle" onclick="toggleSidebar()"><i class="fa-solid fa-bars"></i></button>
+          <div>
+            <span style="font-size:11px;color:var(--text);">Rank Room / Institute Owner</span>
+            <h2 id="pageHeading" style="font-size:17px;">Overview</h2>
+          </div>
+        </div>
+        <div class="topbar-right">
+          <button type="button" class="secondary-btn" onclick="refreshCurrentView()"><i class="fa-solid fa-rotate"></i> Refresh</button>
+          <button type="button" class="secondary-btn" onclick="logoutUser()"><i class="fa-solid fa-right-from-bracket"></i> Logout</button>
+        </div>
+      </header>
+
+      <main class="dashboard-container">
+        <div id="bannerBox" class="hidden"></div>
+        <div id="statsGrid" class="stats-grid"></div>
+        <div id="roleContent"></div>
+      </main>
+    </section>
+  </div>
+
+  <script src="../js/core.js"></script>
+  <script src="../js/auth.js"></script>
+  <script src="../js/roles/owner.js"></script>
+</body>
+</html>
