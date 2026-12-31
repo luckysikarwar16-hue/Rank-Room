@@ -1,70 +1,173 @@
+const crypto = require("crypto");
 const express = require("express");
 const { pool } = require("../db");
-const { verifyPassword, generateToken, cleanText } = require("../utils/security");
+const {
+  verifyPassword,
+  verifyPasswordDummy,
+  hashSessionToken,
+  generateToken,
+  generateId,
+  normalizeUsername,
+  isValidUsername,
+  validatePasswordStrength,
+  hashPassword
+} = require("../utils/security");
 const { requireAuth } = require("../middleware/auth");
+const queue = require("../utils/jobQueue");
 
 const router = express.Router();
+
+const MAX_SESSIONS_PER_USER = 10;
+const RESET_TOKEN_MINUTES = 30;
+const isProd = process.env.NODE_ENV === "production";
+
+// A7: per-username failure backoff with a temporary lock. This in-memory map protects a
+// single API process; when running multiple instances, back it with a shared store (Redis).
+const LOGIN_FAIL_WINDOW_MS = 15 * 60 * 1000;
+const LOGIN_MAX_FAILURES = 8;
+const LOGIN_LOCK_MS = 15 * 60 * 1000;
+const loginFailureState = new Map();
+
+function getLoginLockRemainingMs(username) {
+  const entry = loginFailureState.get(username);
+  if (!entry) return 0;
+  const now = Date.now();
+  if (entry.lockedUntil && entry.lockedUntil > now) return entry.lockedUntil - now;
+  if (entry.lockedUntil || now - entry.firstAt > LOGIN_FAIL_WINDOW_MS) {
+    loginFailureState.delete(username);
+  }
+  return 0;
+}
+
+function recordLoginFailure(username) {
+  const now = Date.now();
+  let entry = loginFailureState.get(username);
+  if (!entry || now - entry.firstAt > LOGIN_FAIL_WINDOW_MS) {
+    entry = { count: 0, firstAt: now, lockedUntil: 0 };
+  }
+  entry.count += 1;
+  if (entry.count >= LOGIN_MAX_FAILURES) entry.lockedUntil = now + LOGIN_LOCK_MS;
+  loginFailureState.set(username, entry);
+  if (loginFailureState.size > 5000) {
+    for (const [key, val] of loginFailureState) {
+      if (now - val.firstAt > LOGIN_FAIL_WINDOW_MS && (!val.lockedUntil || val.lockedUntil <= now)) {
+        loginFailureState.delete(key);
+      }
+    }
+  }
+}
+
+function clearLoginFailures(username) {
+  loginFailureState.delete(username);
+}
+
+async function loadWorkspaces(user) {
+  const [memberships] = await pool.query(
+    `SELECT m.id AS membershipId, m.institute_id AS instituteId, m.role, i.name AS instituteName
+     FROM memberships m
+     INNER JOIN institutes i ON i.id = m.institute_id
+     WHERE m.user_id = ? AND m.status = 'ACTIVE' AND i.status = 'ACTIVE'
+     ORDER BY m.created_at ASC`,
+    [user.id]
+  );
+
+  const workspaces = [];
+  if (user.is_super_admin) {
+    workspaces.push({ instituteId: null, instituteName: "Platform Directory", role: "SUPER_ADMIN" });
+  }
+  for (const m of memberships) {
+    workspaces.push({
+      instituteId: m.instituteId,
+      instituteName: m.instituteName,
+      role: m.role,
+      membershipId: m.membershipId
+    });
+  }
+  return workspaces;
+}
+
+// A5: cap sessions per user and store only the SHA-256 hash of the token.
+async function issueSession(executor, userId, activeInstituteId, activeRole) {
+  const db = executor || pool;
+  const keep = Math.max(0, MAX_SESSIONS_PER_USER - 1);
+  await db.query(
+    `DELETE FROM sessions
+     WHERE user_id = ?
+       AND token_hash NOT IN (
+         SELECT token_hash FROM (
+           SELECT token_hash FROM sessions WHERE user_id = ? ORDER BY created_at DESC, expires_at DESC LIMIT ?
+         ) AS keep_rows
+       )`,
+    [userId, userId, keep]
+  );
+  const token = generateToken();
+  const tokenHash = hashSessionToken(token);
+  await db.query(
+    `INSERT INTO sessions (token_hash, user_id, active_institute_id, active_role, expires_at)
+     VALUES (?, ?, ?, ?, DATE_ADD(NOW(3), INTERVAL 12 HOUR))`,
+    [tokenHash, userId, activeInstituteId, activeRole]
+  );
+  return token;
+}
 
 // POST /api/auth/login
 router.post("/login", async (req, res, next) => {
   try {
-    const username = cleanText(req.body?.username, 64);
+    // A11/A2: validate the RAW username (no trimming/stripping of control characters)
+    // before canonicalising to lowercase for lookup.
+    const rawUsername = typeof req.body?.username === "string" ? req.body.username : "";
     const password = typeof req.body?.password === "string" ? req.body.password : "";
 
-    if (!username || !password || password.length > 128) {
-      return res.status(400).json({ error: "Valid username and password are required" });
+    if (!isValidUsername(rawUsername) || !password || password.length > 128) {
+      await verifyPasswordDummy(password);
+      return res.status(401).json({ error: "Invalid username or password", code: "INVALID_CREDENTIALS" });
+    }
+    const username = normalizeUsername(rawUsername);
+
+    // A7: temporary per-username lock after repeated failures (applies even if the IP changes).
+    const lockRemainingMs = getLoginLockRemainingMs(username);
+    if (lockRemainingMs > 0) {
+      await verifyPasswordDummy(password);
+      res.set("Retry-After", String(Math.ceil(lockRemainingMs / 1000)));
+      return res.status(429).json({
+        error: "Too many failed sign-in attempts. Please try again later.",
+        code: "LOGIN_LOCKED"
+      });
     }
 
     const [users] = await pool.query(
-      `SELECT id, username, password_hash, full_name, is_super_admin, status
+      `SELECT id, username, password_hash, full_name, is_super_admin, status, must_change_password
        FROM users
        WHERE username = ?
        LIMIT 1`,
       [username]
     );
 
-    if (!users.length || users[0].status !== "ACTIVE" || !verifyPassword(password, users[0].password_hash)) {
-      return res.status(401).json({ error: "Invalid username or password" });
+    // A3: always run password verification work even when the user is missing.
+    if (!users.length) {
+      await verifyPasswordDummy(password);
+      recordLoginFailure(username);
+      return res.status(401).json({ error: "Invalid username or password", code: "INVALID_CREDENTIALS" });
     }
 
     const user = users[0];
-    const [memberships] = await pool.query(
-      `SELECT m.id AS membershipId, m.institute_id AS instituteId, m.role, i.name AS instituteName
-       FROM memberships m
-       INNER JOIN institutes i ON i.id = m.institute_id
-       WHERE m.user_id = ? AND m.status = 'ACTIVE' AND i.status = 'ACTIVE'
-       ORDER BY m.created_at ASC`,
-      [user.id]
-    );
-
-    const workspaces = [];
-    if (user.is_super_admin) {
-      workspaces.push({ instituteId: null, instituteName: "Platform Directory", role: "SUPER_ADMIN" });
-    }
-    for (const m of memberships) {
-      workspaces.push({
-        instituteId: m.instituteId,
-        instituteName: m.instituteName,
-        role: m.role,
-        membershipId: m.membershipId
-      });
+    const ok = await verifyPassword(password, user.password_hash);
+    if (!ok || user.status !== "ACTIVE") {
+      await verifyPasswordDummy(password);
+      recordLoginFailure(username);
+      return res.status(401).json({ error: "Invalid username or password", code: "INVALID_CREDENTIALS" });
     }
 
+    clearLoginFailures(username);
+    const workspaces = await loadWorkspaces(user);
     if (!workspaces.length) {
-      return res.status(403).json({ error: "No active workspace assigned to this account" });
+      return res.status(403).json({ error: "No active workspace assigned to this account", code: "NO_WORKSPACE" });
     }
 
     const active = workspaces[0];
-    const token = generateToken();
-
     // Opportunistic expired session cleanup
-    await pool.query(`DELETE FROM sessions WHERE expires_at <= NOW() LIMIT 100`).catch(() => {});
-
-    await pool.query(
-      `INSERT INTO sessions (token, user_id, active_institute_id, active_role, expires_at)
-       VALUES (?, ?, ?, ?, DATE_ADD(NOW(), INTERVAL 12 HOUR))`,
-      [token, user.id, active.instituteId, active.role]
-    );
+    await pool.query(`DELETE FROM sessions WHERE expires_at <= NOW() LIMIT 200`).catch(() => {});
+    const token = await issueSession(pool, user.id, active.instituteId, active.role);
 
     return res.json({
       token,
@@ -76,6 +179,7 @@ router.post("/login", async (req, res, next) => {
       },
       activeRole: active.role,
       activeInstituteId: active.instituteId,
+      mustChangePassword: Boolean(user.must_change_password),
       workspaces
     });
   } catch (err) {
@@ -84,35 +188,59 @@ router.post("/login", async (req, res, next) => {
 });
 
 // GET /api/auth/me
-router.get("/me", requireAuth, (req, res) => {
-  return res.json({
-    user: {
-      id: req.session.userId,
-      username: req.session.username,
-      fullName: req.session.fullName,
-      role: req.session.activeRole
-    },
-    activeRole: req.session.activeRole,
-    activeInstituteId: req.session.activeInstituteId
-  });
+router.get("/me", requireAuth, async (req, res, next) => {
+  try {
+    const [users] = await pool.query(
+      `SELECT id, username, full_name, is_super_admin, status, must_change_password FROM users WHERE id = ? LIMIT 1`,
+      [req.session.userId]
+    );
+    if (!users.length || users[0].status !== "ACTIVE") {
+      return res.status(401).json({ error: "Invalid or expired session", code: "SESSION_INVALID" });
+    }
+    const user = users[0];
+    const workspaces = await loadWorkspaces(user);
+    return res.json({
+      user: {
+        id: user.id,
+        username: user.username,
+        fullName: user.full_name,
+        role: req.session.activeRole
+      },
+      activeRole: req.session.activeRole,
+      activeInstituteId: req.session.activeInstituteId,
+      mustChangePassword: Boolean(user.must_change_password),
+      workspaces
+    });
+  } catch (err) {
+    return next(err);
+  }
 });
 
 // POST /api/auth/switch-workspace
+// A5/A6: rotate the session token on workspace switch and replace the session row so
+// another tab holding the old token is signed out instead of silently switching scope.
 router.post("/switch-workspace", requireAuth, async (req, res, next) => {
   try {
     const rawInst = req.body?.instituteId;
-    const requestedInstituteId = rawInst && rawInst !== "null" ? cleanText(rawInst, 64) : null;
-    const requestedRole = cleanText(req.body?.role, 32).toUpperCase();
+    const requestedInstituteId = rawInst && rawInst !== "null" && rawInst !== "" ? String(rawInst).trim().slice(0, 64) : null;
+    const requestedRole = String(req.body?.role || "").trim().toUpperCase();
+
+    const rotate = async (instituteId, role) => {
+      const newToken = generateToken();
+      const newHash = hashSessionToken(newToken);
+      await pool.query(
+        `UPDATE sessions SET token_hash = ?, active_institute_id = ?, active_role = ? WHERE token_hash = ?`,
+        [newHash, instituteId, role, req.session.tokenHash]
+      );
+      return newToken;
+    };
 
     if (requestedRole === "SUPER_ADMIN") {
       if (!req.session.isSuperAdmin) {
-        return res.status(403).json({ error: "Forbidden" });
+        return res.status(403).json({ error: "Forbidden", code: "FORBIDDEN_ROLE" });
       }
-      await pool.query(
-        `UPDATE sessions SET active_institute_id = NULL, active_role = 'SUPER_ADMIN' WHERE token = ?`,
-        [req.session.token]
-      );
-      return res.json({ activeRole: "SUPER_ADMIN", activeInstituteId: null });
+      const token = await rotate(null, "SUPER_ADMIN");
+      return res.json({ activeRole: "SUPER_ADMIN", activeInstituteId: null, token });
     }
 
     if (!requestedInstituteId || !requestedRole) {
@@ -128,15 +256,11 @@ router.post("/switch-workspace", requireAuth, async (req, res, next) => {
     );
 
     if (!rows.length) {
-      return res.status(403).json({ error: "Forbidden: workspace not assigned to user" });
+      return res.status(403).json({ error: "Forbidden: workspace not assigned to user", code: "FORBIDDEN_WORKSPACE" });
     }
 
-    await pool.query(
-      `UPDATE sessions SET active_institute_id = ?, active_role = ? WHERE token = ?`,
-      [requestedInstituteId, requestedRole, req.session.token]
-    );
-
-    return res.json({ activeRole: requestedRole, activeInstituteId: requestedInstituteId });
+    const token = await rotate(requestedInstituteId, requestedRole);
+    return res.json({ activeRole: requestedRole, activeInstituteId: requestedInstituteId, token });
   } catch (err) {
     return next(err);
   }
@@ -145,10 +269,184 @@ router.post("/switch-workspace", requireAuth, async (req, res, next) => {
 // POST /api/auth/logout
 router.post("/logout", requireAuth, async (req, res, next) => {
   try {
-    await pool.query(`DELETE FROM sessions WHERE token = ?`, [req.session.token]);
+    await pool.query(`DELETE FROM sessions WHERE token_hash = ?`, [req.session.tokenHash]);
     return res.json({ ok: true });
   } catch (err) {
     return next(err);
+  }
+});
+
+// POST /api/auth/logout-all
+router.post("/logout-all", requireAuth, async (req, res, next) => {
+  try {
+    await pool.query(`DELETE FROM sessions WHERE user_id = ?`, [req.session.userId]);
+    return res.json({ ok: true });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// POST /api/auth/change-password (self-service)
+// Requires the current password, enforces the password policy, clears the forced-change
+// flag and rotates the session token (all other sessions are revoked).
+router.post("/change-password", requireAuth, async (req, res, next) => {
+  const conn = await pool.getConnection();
+  let inTx = false;
+  try {
+    const currentPassword = typeof req.body?.currentPassword === "string" ? req.body.currentPassword : "";
+    const newPassword = typeof req.body?.newPassword === "string" ? req.body.newPassword : "";
+    const strength = validatePasswordStrength(newPassword, req.session.username);
+    if (!currentPassword || !strength.ok) {
+      return res.status(400).json({ error: strength.ok ? "Current password is required" : strength.message });
+    }
+    const [users] = await pool.query(
+      `SELECT id, password_hash, status, must_change_password FROM users WHERE id = ? LIMIT 1`,
+      [req.session.userId]
+    );
+    if (!users.length || users[0].status !== "ACTIVE") {
+      return res.status(401).json({ error: "Invalid session", code: "SESSION_INVALID" });
+    }
+    const ok = await verifyPassword(currentPassword, users[0].password_hash);
+    if (!ok) {
+      return res.status(400).json({ error: "Current password is incorrect" });
+    }
+    if (currentPassword === newPassword) {
+      return res.status(400).json({ error: "New password must be different from the current password" });
+    }
+    const nextHash = await hashPassword(newPassword);
+
+    await conn.beginTransaction();
+    inTx = true;
+    await conn.query(
+      `UPDATE users SET password_hash = ?, must_change_password = FALSE, password_changed_at = NOW() WHERE id = ?`,
+      [nextHash, req.session.userId]
+    );
+    await conn.query(`DELETE FROM sessions WHERE user_id = ?`, [req.session.userId]);
+    const token = await issueSession(conn, req.session.userId, req.session.activeInstituteId, req.session.activeRole);
+    await conn.commit();
+    inTx = false;
+    return res.json({ ok: true, token, mustChangePassword: false });
+  } catch (err) {
+    if (inTx) await conn.rollback().catch(() => {});
+    return next(err);
+  } finally {
+    conn.release();
+  }
+});
+
+// POST /api/auth/forgot-password (public, neutral response)
+// Issues a single-use, 30-minute reset token. Delivery is through PASSWORD_RESET_DELIVERY_URL
+// if configured. In non-production the token is returned as devToken for local testing.
+router.post("/forgot-password", async (req, res, next) => {
+  try {
+    const rawUsername = typeof req.body?.username === "string" ? req.body.username : "";
+    const neutral = { ok: true, message: "If the account exists, password reset instructions have been issued." };
+    if (!isValidUsername(rawUsername)) return res.json(neutral);
+    const username = normalizeUsername(rawUsername);
+
+    const [[user]] = await pool.query(
+      `SELECT id, username, status FROM users WHERE username = ? LIMIT 1`,
+      [username]
+    );
+    if (!user || user.status !== "ACTIVE") return res.json(neutral);
+
+    const token = generateToken();
+    const tokenHash = hashSessionToken(token);
+    await pool.query(`UPDATE password_resets SET used_at = NOW() WHERE user_id = ? AND used_at IS NULL`, [user.id]);
+    await pool.query(
+      `INSERT INTO password_resets (id, user_id, token_hash, expires_at) VALUES (?, ?, ?, DATE_ADD(NOW(), INTERVAL ? MINUTE))`,
+      [generateId("pr"), user.id, tokenHash, RESET_TOKEN_MINUTES]
+    );
+    await pool.query(`DELETE FROM password_resets WHERE expires_at < DATE_SUB(NOW(), INTERVAL 1 DAY) LIMIT 200`).catch(() => {});
+
+    const deliveryUrl = process.env.PASSWORD_RESET_DELIVERY_URL;
+    if (deliveryUrl) {
+      // Async durable job: circuit breaker + timeout protect both the webhook and the
+      // forgot-password response latency.
+      try {
+        await queue.enqueue("PASSWORD_RESET_DELIVERY", {
+          username: user.username,
+          resetToken: token,
+          expiresInMinutes: RESET_TOKEN_MINUTES,
+          url: deliveryUrl
+        }, { maxAttempts: 3 });
+      } catch (e) {
+        console.error("[password-reset] failed to enqueue delivery job:", e && e.message ? e.message : e);
+      }
+    } else {
+      console.log(`[password-reset] reset requested for ${user.username}; no PASSWORD_RESET_DELIVERY_URL configured.`);
+    }
+
+    const exposeDevToken = !isProd || process.env.EXPOSE_RESET_TOKEN === "true";
+    return res.json(exposeDevToken ? { ...neutral, devToken: token, expiresInMinutes: RESET_TOKEN_MINUTES } : neutral);
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// POST /api/auth/reset-password (public, token-based)
+router.post("/reset-password", async (req, res, next) => {
+  const conn = await pool.getConnection();
+  let inTx = false;
+  try {
+    const rawUsername = typeof req.body?.username === "string" ? req.body.username : "";
+    const token = typeof req.body?.token === "string" ? req.body.token.trim() : "";
+    const newPassword = typeof req.body?.newPassword === "string" ? req.body.newPassword : "";
+    if (!isValidUsername(rawUsername) || !/^[0-9a-f]{64}$/i.test(token)) {
+      return res.status(400).json({ error: "Valid username and reset token are required" });
+    }
+    const username = normalizeUsername(rawUsername);
+    const strength = validatePasswordStrength(newPassword, username);
+    if (!strength.ok) {
+      return res.status(400).json({ error: strength.message });
+    }
+
+    const tokenHash = hashSessionToken(token);
+    const nextHash = await hashPassword(newPassword);
+
+    let resetOutcome = "ok";
+    await conn.beginTransaction();
+    inTx = true;
+    // Lock the token row so two concurrent submissions cannot both consume the same token.
+    const [[row]] = await conn.query(
+      `SELECT pr.id AS reset_id, u.id AS user_id
+       FROM password_resets pr
+       INNER JOIN users u ON u.id = pr.user_id
+       WHERE pr.token_hash = ? AND pr.used_at IS NULL AND pr.expires_at > NOW()
+         AND u.username = ? AND u.status = 'ACTIVE'
+       LIMIT 1 FOR UPDATE`,
+      [tokenHash, username]
+    );
+    if (!row) {
+      resetOutcome = "invalid";
+    } else {
+      const [used] = await conn.query(
+        `UPDATE password_resets SET used_at = NOW() WHERE id = ? AND used_at IS NULL`,
+        [row.reset_id]
+      );
+      if (!used || used.affectedRows === 0) {
+        resetOutcome = "invalid";
+      } else {
+        await conn.query(
+          `UPDATE users SET password_hash = ?, must_change_password = FALSE, password_changed_at = NOW() WHERE id = ?`,
+          [nextHash, row.user_id]
+        );
+        await conn.query(`DELETE FROM sessions WHERE user_id = ?`, [row.user_id]);
+      }
+    }
+    if (resetOutcome === "ok") {
+      await conn.commit();
+      inTx = false;
+      return res.json({ ok: true });
+    }
+    await conn.rollback();
+    inTx = false;
+    return res.status(400).json({ error: "Invalid or expired reset token" });
+  } catch (err) {
+    if (inTx) await conn.rollback().catch(() => {});
+    return next(err);
+  } finally {
+    conn.release();
   }
 });
 

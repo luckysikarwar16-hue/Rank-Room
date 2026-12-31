@@ -1,0 +1,48 @@
+# Render Blueprint - free Docker web service + external free MySQL-compatible DB.
+# See docs/FREE-HOSTING.md. Values marked sync:false are entered in the Render dashboard.
+services:
+  - type: web
+    name: rank-room
+    runtime: docker
+    plan: free
+    region: singapore
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: TRUST_PROXY
+        value: "1"
+      - key: DB_HOST
+        sync: false
+      - key: DB_PORT
+        sync: false
+      - key: DB_USER
+        sync: false
+      - key: DB_PASSWORD
+        sync: false
+      - key: DB_NAME
+        value: rank_room
+      - key: DB_SSL
+        value: "true"
+      # Set DB_SSL_REJECT_UNAUTHORIZED=false only if your DB provider uses a private CA.
+      - key: DB_ALLOW_PUBLIC_KEY_RETRIEVAL
+        value: "false"
+      # Optional: set to the public URL (https://<service>.onrender.com) if you also call the API cross-origin.
+      - key: CORS_ORIGINS
+        sync: false
+      - key: RATE_LIMIT_WINDOW_MS
+        value: "60000"
+      - key: RATE_LIMIT_MAX
+        value: "120"
+      - key: AUTH_RATE_LIMIT_MAX
+        value: "10"
+      - key: RESET_RATE_LIMIT_MAX
+        value: "5"
+      - key: ENQUIRY_RATE_LIMIT_MAX
+        value: "5"
+      - key: EXPOSE_RESET_TOKEN
+        value: "false"
+      - key: JOB_WORKER_ENABLED
+        value: "true"
+      - key: BACKUP_SCHEDULER_ENABLED
+        value: "false"

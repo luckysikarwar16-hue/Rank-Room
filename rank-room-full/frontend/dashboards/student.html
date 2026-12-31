@@ -5,55 +5,60 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Student Dashboard | Rank Room</title>
   <link rel="icon" type="image/svg+xml" href="../favicon.svg" />
-  <link rel="stylesheet" href="../style.css" />
-  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.0/css/all.min.css" />
+  <link rel="stylesheet" href="../style.css?v=2" />
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.0/css/all.min.css" integrity="sha384-/o6I2CkkWC//PSjvWC/eYN7l3xM3tJm8ZzVkCOfp//W05QcE3mlGskpoHB6XqI+B" crossorigin="anonymous" referrerpolicy="no-referrer" />
 </head>
 <body>
+  <a class="skip-link" href="#mainContent">Skip to main content</a>
+  <div class="sidebar-backdrop" id="sidebarBackdrop"></div>
   <div class="app-page">
-    <aside class="app-sidebar" id="sidebar">
+    <aside class="app-sidebar" id="sidebar" aria-label="Sidebar">
       <div class="app-brand">
-        <a href="../index.html" class="logo"><span class="logo-icon">RR</span> RankRoom.</a>
-        <button type="button" class="sidebar-close" onclick="toggleSidebar()"><i class="fa-solid fa-xmark"></i></button>
+        <a href="../index.html" class="logo" aria-label="Rank Room home"><span class="logo-icon">RR</span> RankRoom.</a>
+        <button type="button" class="sidebar-close" id="sidebarClose" aria-label="Close menu"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>
       </div>
       <div class="workspace-box">
         <label for="workspaceSelect">Active Workspace</label>
-        <select id="workspaceSelect"></select>
+        <select id="workspaceSelect" aria-label="Active workspace"></select>
       </div>
-      <nav id="sidebarNav" class="sidebar-nav"></nav>
+      <nav id="sidebarNav" class="sidebar-nav" aria-label="Dashboard sections"></nav>
       <div class="sidebar-bottom">
-        <div class="user-avatar" id="sidebarAvatar">RR</div>
-        <div>
-          <strong id="sidebarUser" style="font-size:12px;display:block;">User</strong>
-          <span id="sidebarRole" style="font-size:11px;color:var(--text);">Student</span>
+        <div class="user-avatar" id="sidebarAvatar" aria-hidden="true">RR</div>
+        <div class="sidebar-user-meta">
+          <strong id="sidebarUser">User</strong>
+          <span id="sidebarRole">Student</span>
         </div>
       </div>
+      <button type="button" class="secondary-btn sidebar-pw-btn" id="changePasswordBtn"><i class="fa-solid fa-key" aria-hidden="true"></i> Change Password</button>
     </aside>
 
     <section class="app-content">
       <header class="app-topbar">
         <div class="topbar-left">
-          <button type="button" class="menu-toggle" onclick="toggleSidebar()"><i class="fa-solid fa-bars"></i></button>
+          <button type="button" class="menu-toggle" id="menuToggle" aria-label="Open menu"><i class="fa-solid fa-bars" aria-hidden="true"></i></button>
           <div>
-            <span style="font-size:11px;color:var(--text);">Rank Room / Student</span>
-            <h2 id="pageHeading" style="font-size:17px;">Overview</h2>
+            <span class="topbar-crumb">Rank Room / Student</span>
+            <h2 id="pageHeading">Dashboard</h2>
           </div>
         </div>
         <div class="topbar-right">
-          <button type="button" class="secondary-btn" onclick="refreshCurrentView()"><i class="fa-solid fa-rotate"></i> Refresh</button>
-          <button type="button" class="secondary-btn" onclick="logoutUser()"><i class="fa-solid fa-right-from-bracket"></i> Logout</button>
+          <button type="button" class="secondary-btn" id="refreshBtn"><i class="fa-solid fa-rotate" aria-hidden="true"></i> Refresh</button>
+          <button type="button" class="secondary-btn" id="logoutBtn"><i class="fa-solid fa-right-from-bracket" aria-hidden="true"></i> Logout</button>
         </div>
       </header>
 
-      <main class="dashboard-container">
-        <div id="bannerBox" class="hidden"></div>
+      <main class="dashboard-container" id="mainContent">
+        <div id="bannerBox" class="hidden" role="status" aria-live="polite"></div>
         <div id="statsGrid" class="stats-grid"></div>
         <div id="roleContent"></div>
+        <noscript><p class="alert-error">JavaScript is required to use the dashboard.</p></noscript>
       </main>
     </section>
   </div>
 
-  <script src="../js/core.js"></script>
-  <script src="../js/auth.js"></script>
-  <script src="../js/roles/student.js"></script>
+  <script src="../js/vendor/qrcode.js?v=2"></script>
+  <script src="../js/core.js?v=2"></script>
+  <script src="../js/auth.js?v=2"></script>
+  <script src="../js/roles/student.js?v=2"></script>
 </body>
 </html>

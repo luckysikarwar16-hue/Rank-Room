@@ -24,25 +24,27 @@
   <meta name="twitter:description" content="Dedicated dashboards for coaching owners, teachers, parents, and students. Track ranks, marks, notices, and fees effortlessly." />
   <meta name="twitter:image" content="https://YOUR-DOMAIN.com/og-preview.png" />
   <link rel="icon" type="image/svg+xml" href="favicon.svg" />
-  <link rel="stylesheet" href="style.css" />
+  <link rel="stylesheet" href="style.css?v=2" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700;800&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.0/css/all.min.css" />
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.0/css/all.min.css" integrity="sha384-/o6I2CkkWC//PSjvWC/eYN7l3xM3tJm8ZzVkCOfp//W05QcE3mlGskpoHB6XqI+B" crossorigin="anonymous" referrerpolicy="no-referrer" />
 </head>
 <body>
+  <a class="skip-link" href="#landingPage">Skip to main content</a>
   <header class="navbar">
-    <a href="#" class="logo" onclick="showHome()">
+    <a href="#landingPage" class="logo" id="homeLogo" aria-label="Rank Room home">
       <span class="logo-icon">RR</span>
       <span>RankRoom<span class="dot">.</span></span>
     </a>
-    <nav class="nav-links">
+    <nav class="nav-links" aria-label="Primary">
       <a href="#features" data-i18n="navFeatures">Features</a>
       <a href="#roles" data-i18n="navRoles">Roles</a>
       <a href="#how" data-i18n="navHow">How it works</a>
     </nav>
     <div class="topbar-right">
-      <button type="button" class="secondary-btn" onclick="toggleLang()" id="langBtn">हिंदी / EN</button>
-      <button type="button" class="nav-button" onclick="openLogin()" data-i18n="signInBtn">Sign In <i class="fa-solid fa-arrow-right"></i></button>
+      <button type="button" class="secondary-btn" id="langBtn" aria-label="Switch language">हिंदी / EN</button>
+      <button type="button" class="nav-button" data-open-login data-i18n="signInBtn">Sign In <i class="fa-solid fa-arrow-right" aria-hidden="true"></i></button>
     </div>
   </header>
 
@@ -53,7 +55,7 @@
         <h1 data-i18n="heroTitle">Run your coaching.<br /><span>Track every rank.</span></h1>
         <p data-i18n="heroDesc">One simple, secure portal for coaching owners, teachers, parents, and students—built to keep batches, ranks, notices, and fees effortless.</p>
         <div class="hero-buttons">
-          <button type="button" class="primary-btn" onclick="openLogin()" data-i18n="heroPrimaryBtn">Login to Workspace <i class="fa-solid fa-arrow-right"></i></button>
+          <button type="button" class="primary-btn" data-open-login data-i18n="heroPrimaryBtn">Login to Workspace <i class="fa-solid fa-arrow-right" aria-hidden="true"></i></button>
           <a href="#roles" class="secondary-btn" data-i18n="heroSecondaryBtn">View Role Dashboards</a>
         </div>
       </div>
@@ -76,10 +78,10 @@
         <p data-i18n="featuresSub">Simple enough for rural &amp; small coaching centers, structured for multi-branch growth.</p>
       </div>
       <div class="feature-grid">
-        <article class="feature-card"><h3>Members &amp; Batches</h3><p>Add owners, teachers, students, and parents with institute-scoped memberships.</p></article>
-        <article class="feature-card"><h3>Rank Room &amp; Marks</h3><p>Publish test marks and compute ranks, percentiles, and toppers automatically.</p></article>
-        <article class="feature-card"><h3>Fees &amp; UPI Receipts</h3><p>Create fee demands and settle pending dues with UPI reference tracking.</p></article>
-        <article class="feature-card"><h3>Notices &amp; Updates</h3><p>Post targeted announcements for all members, students, or parents.</p></article>
+        <article class="feature-card"><h3>Members &amp; Batches</h3><p>Add teachers, students, and parents with institute-scoped memberships and batch rosters.</p></article>
+        <article class="feature-card"><h3>Rank Room &amp; Marks</h3><p>Create tests, publish marks, and compute ranks, percentiles, and toppers automatically.</p></article>
+        <article class="feature-card"><h3>Fees &amp; UPI Receipts</h3><p>Create fee demands, let parents pay by UPI with a reference, then verify before marking paid.</p></article>
+        <article class="feature-card"><h3>Notices &amp; Updates</h3><p>Post targeted announcements for all members, students, teachers, or parents.</p></article>
       </div>
     </section>
 
@@ -90,11 +92,11 @@
         <p data-i18n="rolesSub">Every user lands on a clean, dedicated dashboard tailored to their role.</p>
       </div>
       <div class="role-grid">
-        <div class="role-card"><span>01 · PLATFORM</span><h3>Super Admin</h3><p>Create institutes and owners, view global platform stats.</p></div>
-        <div class="role-card"><span>02 · INSTITUTE</span><h3>Owner</h3><p>Manage batches, members, parent links, marks, fees, and notices.</p></div>
-        <div class="role-card"><span>03 · ACADEMIC</span><h3>Teacher</h3><p>Publish test marks and post notices for assigned batches.</p></div>
-        <div class="role-card"><span>04 · FAMILY</span><h3>Parent</h3><p>Monitor linked child ranks, test results, and pay UPI fees.</p></div>
-        <div class="role-card"><span>05 · LEARNER</span><h3>Student</h3><p>Check personal scores, Rank Room leaderboard, notices, and fees.</p></div>
+        <div class="role-card"><span>01 · PLATFORM</span><h3>Super Admin</h3><p>Create institutes and owners, reset owner passwords, and view platform stats.</p></div>
+        <div class="role-card"><span>02 · INSTITUTE</span><h3>Owner</h3><p>Manage batches, rosters, members, parent links, tests, fee verification, settings, and notices.</p></div>
+        <div class="role-card"><span>03 · ACADEMIC</span><h3>Teacher</h3><p>Manage assigned batches, create tests, publish marks, and post notices.</p></div>
+        <div class="role-card"><span>04 · FAMILY</span><h3>Parent</h3><p>Monitor linked children's ranks and submit UPI fee payments for verification.</p></div>
+        <div class="role-card"><span>05 · LEARNER</span><h3>Student</h3><p>Check personal scores, the Rank Room leaderboard, notices, and fee status.</p></div>
       </div>
     </section>
 
@@ -112,102 +114,58 @@
     </section>
   </main>
 
-  <section id="loginPage" class="login-page hidden">
+  <section id="loginPage" class="login-page hidden" aria-labelledby="loginHeading">
     <div class="login-card">
       <div class="logo"><span class="logo-icon">RR</span> RankRoom.</div>
-      <h2>Sign in</h2>
+      <h2 id="loginHeading">Sign in</h2>
       <p>Use your username and password issued by your institute.</p>
-      <form id="loginForm" onsubmit="handleLoginSubmit(event)">
+
+      <form id="loginForm" novalidate>
         <label for="loginUsername">Username</label>
-        <input id="loginUsername" type="text" autocomplete="username" placeholder="Enter your username" required />
+        <input id="loginUsername" type="text" autocomplete="username" placeholder="Enter your username" maxlength="64" required />
 
         <label for="loginPassword">Password</label>
         <div class="password-wrap">
-          <input id="loginPassword" type="password" autocomplete="current-password" placeholder="Enter password" required />
-          <button type="button" class="toggle-pass" onclick="togglePasswordVisibility()" aria-label="Toggle password">
-            <i class="fa-regular fa-eye" id="eyeIcon"></i>
+          <input id="loginPassword" type="password" autocomplete="current-password" placeholder="Enter password" maxlength="128" required />
+          <button type="button" class="toggle-pass" id="togglePassBtn" aria-label="Show or hide password">
+            <i class="fa-regular fa-eye" id="eyeIcon" aria-hidden="true"></i>
           </button>
         </div>
 
-        <div id="loginError" class="alert-error hidden"></div>
+        <div id="loginError" class="alert-error hidden" role="alert"></div>
         <button type="submit" class="primary-btn" id="loginBtn" style="width:100%;margin-top:18px;">Sign In</button>
       </form>
-      <button type="button" class="secondary-btn" onclick="showHome()" style="width:100%;margin-top:10px;">Back to Home</button>
+      <button type="button" class="link-btn" id="showForgotBtn" style="margin-top:10px;">Forgot password?</button>
+
+      <form id="forgotForm" class="hidden" style="margin-top:14px;" novalidate>
+        <label for="forgotUsername">Username</label>
+        <input id="forgotUsername" type="text" autocomplete="username" maxlength="64" placeholder="Your username" required />
+        <div id="forgotMsg" class="alert-ok hidden" role="status"></div>
+        <div id="forgotError" class="alert-error hidden" role="alert"></div>
+        <button type="submit" class="primary-btn" id="forgotBtn" style="width:100%;margin-top:12px;">Send Reset Instructions</button>
+        <button type="button" class="secondary-btn" id="showResetBtn" style="width:100%;margin-top:8px;">I have a reset token</button>
+      </form>
+
+      <form id="resetForm" class="hidden" style="margin-top:14px;" novalidate>
+        <label for="resetUsername">Username</label>
+        <input id="resetUsername" type="text" autocomplete="username" maxlength="64" required />
+        <label for="resetToken">Reset token</label>
+        <input id="resetToken" type="text" autocomplete="one-time-code" maxlength="128" placeholder="Paste the token you received" required />
+        <label for="resetPassword">New password</label>
+        <input id="resetPassword" type="password" autocomplete="new-password" minlength="10" maxlength="128" placeholder="At least 10 characters" required />
+        <label for="resetPassword2">Confirm new password</label>
+        <input id="resetPassword2" type="password" autocomplete="new-password" minlength="10" maxlength="128" required />
+        <div id="resetError" class="alert-error hidden" role="alert"></div>
+        <div id="resetMsg" class="alert-ok hidden" role="status"></div>
+        <button type="submit" class="primary-btn" id="resetBtn" style="width:100%;margin-top:12px;">Set New Password</button>
+      </form>
+
+      <button type="button" class="secondary-btn" id="backHomeBtn" style="width:100%;margin-top:10px;">Back to Home</button>
     </div>
   </section>
 
-  <script src="js/core.js"></script>
-  <script src="js/auth.js"></script>
-  <script>
-    const I18N = {
-      en: {
-        navFeatures: "Features",
-        navRoles: "Roles",
-        navHow: "How it works",
-        signInBtn: 'Sign In <i class="fa-solid fa-arrow-right"></i>',
-        heroEyebrow: "RANK ROOM · MULTI-INSTITUTE WORKSPACE",
-        heroTitle: 'Run your coaching.<br /><span>Track every rank.</span>',
-        heroDesc: "One simple, secure portal for coaching owners, teachers, parents, and students—built to keep batches, ranks, notices, and fees effortless.",
-        heroPrimaryBtn: 'Login to Workspace <i class="fa-solid fa-arrow-right"></i>',
-        heroSecondaryBtn: "View Role Dashboards",
-        featuresHeading: "Built for everyday coaching operations",
-        featuresSub: "Simple enough for rural & small coaching centers, structured for multi-branch growth.",
-        rolesHeading: "Dedicated screen for every role",
-        rolesSub: "Every user lands on a clean, dedicated dashboard tailored to their role.",
-        howHeading: "Three steps to go live",
-        howSub: "Set up your institute, add your team and students, and start tracking ranks and fees right away."
-      },
-      hi: {
-        navFeatures: "विशेषताएँ",
-        navRoles: "भूमिकाएँ",
-        navHow: "कैसे काम करता है",
-        signInBtn: 'साइन इन <i class="fa-solid fa-arrow-right"></i>',
-        heroEyebrow: "रैंक रूम · मल्टी-इंस्टीट्यूट वर्कस्पेस",
-        heroTitle: 'कोचिंग चलाएं।<br /><span>हर रैंक ट्रैक करें।</span>',
-        heroDesc: "कोचिंग ओनर, टीचर, पैरेंट और स्टूडेंट के लिए एक आसान और सुरक्षित पोर्टल—बैच, रैंक, नोटिस और फीस सब एक ही जगह।",
-        heroPrimaryBtn: 'वर्कस्पेस में लॉगिन करें <i class="fa-solid fa-arrow-right"></i>',
-        heroSecondaryBtn: "रोल डैशबोर्ड देखें",
-        featuresHeading: "रोज़मर्रा की कोचिंग के लिए बना",
-        featuresSub: "छोटे कोचिंग सेंटर के लिए आसान और मल्टी-ब्रांच ग्रोथ के लिए व्यवस्थित।",
-        rolesHeading: "हर भूमिका के लिए अलग स्क्रीन",
-        rolesSub: "लॉगिन के बाद हर रोल अपने समर्पित डैशबोर्ड पर पहुँचता है।",
-        howHeading: "शुरू करने के तीन आसान कदम",
-        howSub: "अपना इंस्टीट्यूट सेटअप करें, टीम व छात्र जोड़ें और तुरंत रैंक व फीस ट्रैक करना शुरू करें।"
-      }
-    };
-
-    function showHome() {
-      document.getElementById("loginPage").classList.add("hidden");
-      document.getElementById("landingPage").classList.remove("hidden");
-    }
-    function openLogin() {
-      document.getElementById("landingPage").classList.add("hidden");
-      document.getElementById("loginPage").classList.remove("hidden");
-      document.getElementById("loginUsername").focus();
-    }
-    function togglePasswordVisibility() {
-      const inp = document.getElementById("loginPassword");
-      const icon = document.getElementById("eyeIcon");
-      const isPwd = inp.type === "password";
-      inp.type = isPwd ? "text" : "password";
-      icon.className = isPwd ? "fa-regular fa-eye-slash" : "fa-regular fa-eye";
-    }
-    let lang = "en";
-    function toggleLang() {
-      lang = lang === "en" ? "hi" : "en";
-      document.getElementById("langBtn").textContent = lang === "en" ? "हिंदी / EN" : "EN / हिंदी";
-      const dict = I18N[lang];
-      document.querySelectorAll("[data-i18n]").forEach(el => {
-        const key = el.getAttribute("data-i18n");
-        if (dict[key]) el.innerHTML = dict[key];
-      });
-    }
-    document.addEventListener("DOMContentLoaded", async () => {
-      const session = getSession();
-      if (session && session.token && session.role) {
-        redirectToRoleDashboard(session.role);
-      }
-    });
-  </script>
+  <script src="js/core.js?v=2"></script>
+  <script src="js/auth.js?v=2"></script>
+  <script src="js/landing.js?v=2"></script>
 </body>
 </html>

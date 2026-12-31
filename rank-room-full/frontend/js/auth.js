@@ -1,3 +1,4 @@
+/* Authentication actions shared by the landing page and dashboards. */
 async function handleLoginSubmit(event) {
   event.preventDefault();
   const btn = document.getElementById("loginBtn");
@@ -5,7 +6,7 @@ async function handleLoginSubmit(event) {
   const username = document.getElementById("loginUsername").value.trim();
   const password = document.getElementById("loginPassword").value;
 
-  errEl.classList.add("hidden");
+  errEl.className = "alert-error hidden";
   btn.disabled = true;
   btn.textContent = "Signing in...";
 
@@ -21,13 +22,14 @@ async function handleLoginSubmit(event) {
       fullName: data.user?.fullName || username,
       role: data.activeRole || data.user?.role,
       activeInstituteId: data.activeInstituteId ?? null,
+      mustChangePassword: Boolean(data.mustChangePassword),
       workspaces: data.workspaces || []
     };
     setSession(session);
     redirectToRoleDashboard(session.role);
   } catch (err) {
-    errEl.textContent = err.message || "Invalid credentials";
-    errEl.classList.remove("hidden");
+    errEl.textContent = err.message || "Invalid username or password";
+    errEl.className = "alert-error";
   } finally {
     btn.disabled = false;
     btn.textContent = "Sign In";
@@ -41,26 +43,55 @@ async function switchWorkspace(instituteId, role) {
       method: "POST",
       body: JSON.stringify({ instituteId: normalizedInst, role })
     });
+    // A5: the server rotates the session token on workspace switch; store the new token
+    // immediately so subsequent requests authenticate with the new scope.
     const current = getSession() || {};
-    const updated = {
+    let merged = {
       ...current,
+      token: data.token || current.token,
       role: data.activeRole || role,
       activeInstituteId: data.activeInstituteId ?? null
     };
-    setSession(updated);
-    redirectToRoleDashboard(updated.role);
+    setSession(merged);
+    try {
+      const me = await apiFetch("/auth/me", { method: "GET" });
+      merged = {
+        ...merged,
+        userId: me.user?.id || merged.userId,
+        username: me.user?.username || merged.username,
+        fullName: me.user?.fullName || merged.fullName,
+        role: me.activeRole || merged.role,
+        activeInstituteId: me.activeInstituteId ?? merged.activeInstituteId,
+        mustChangePassword: Boolean(me.mustChangePassword),
+        workspaces: Array.isArray(me.workspaces) ? me.workspaces : (merged.workspaces || [])
+      };
+      setSession(merged);
+    } catch {
+      // keep local merged session
+    }
+    redirectToRoleDashboard(merged.role);
   } catch (err) {
-    if (document.getElementById("bannerBox")) { showBanner("bannerBox", err.message || "Could not switch workspace", "err"); } else { alert(err.message || "Could not switch workspace"); }
+    if (document.getElementById("bannerBox")) {
+      showBanner("bannerBox", err.message || "Could not switch workspace", "err");
+    } else {
+      window.alert(err.message || "Could not switch workspace");
+    }
+    throw err;
   }
 }
 
 async function logoutUser() {
+  broadcastLogout();
   try {
     await apiFetch("/auth/logout", { method: "POST" });
   } catch {
-    // ignore network error on logout
+    // ignore network errors on logout; local session is cleared regardless
   } finally {
-    clearSession();
-    window.location.href = window.location.pathname.includes("/dashboards/") ? "../index.html" : "index.html";
+    goToLogin();
   }
 }
+
+document.addEventListener("DOMContentLoaded", () => {
+  const loginForm = document.getElementById("loginForm");
+  if (loginForm) loginForm.addEventListener("submit", handleLoginSubmit);
+});
