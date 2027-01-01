@@ -27,4 +27,4 @@ CREATE TABLE IF NOT EXISTS attendance (
   FOREIGN KEY (institute_id, batch_id) REFERENCES batches(institute_id, id) ON DELETE CASCADE,
   FOREIGN KEY (institute_id, student_membership_id) REFERENCES memberships(institute_id, id) ON DELETE CASCADE,
   FOREIGN KEY (marked_by) REFERENCES users(id) ON DELETE SET NULL
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+);
