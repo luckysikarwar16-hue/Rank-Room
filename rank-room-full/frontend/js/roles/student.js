@@ -8,6 +8,7 @@ let studentViewLoaded = false;
 const TABS = [
   { id: "ranks", label: "Rank Room", icon: "fa-trophy" },
   { id: "marks", label: "My Marks", icon: "fa-square-poll-vertical" },
+  { id: "attendance", label: "Attendance", icon: "fa-calendar-check" },
   { id: "fees", label: "My Fees", icon: "fa-receipt" },
   { id: "notices", label: "Notices", icon: "fa-bullhorn" }
 ];
@@ -40,7 +41,7 @@ async function refreshCurrentView(silent = false) {
 }
 
 function renderTab() {
-  const headings = { ranks: "Rank Room", marks: "My Marks", fees: "My Fees", notices: "Notices" };
+  const headings = { ranks: "Rank Room", marks: "My Marks", attendance: "My Attendance", fees: "My Fees", notices: "Notices" };
   document.getElementById("pageHeading").textContent = headings[activeTab] || "Rank Room";
 
   const ranks = wsData.rankRoom || [];
@@ -80,6 +81,31 @@ function renderTab() {
     `).join("");
     const emptyRows = results.length === 0;
     container.innerHTML = `<div class="table-panel"><div class="table-heading"><h3>My Test Scores</h3></div>${emptyRows ? renderEmptyState({ title: "No marks published yet", message: "Test scores appear here once results are published.", icon: "📝" }) : `<div class="table-scroll"><table><thead><tr><th>Test</th><th>Date</th><th>Marks</th><th>Rank</th><th>Percentile</th><th>Remarks</th></tr></thead><tbody>${rows}</tbody></table></div>`}</div>`;
+  } else if (activeTab === "attendance") {
+    const attRows = wsData.attendance || [];
+    const attSummary = wsData.attendanceSummary || summarizeAttendance(attRows);
+    const pct = (attSummary.percentage === null || attSummary.percentage === undefined) ? "—" : `${attSummary.percentage}%`;
+    const attCards = `
+      <div class="att-stat present"><span>Present (P)</span><strong>${attSummary.PRESENT || 0}</strong></div>
+      <div class="att-stat late"><span>Late (L)</span><strong>${attSummary.LATE || 0}</strong></div>
+      <div class="att-stat absent"><span>Absent (A)</span><strong>${attSummary.ABSENT || 0}</strong></div>
+      <div class="att-stat percent"><span>Attendance %</span><strong>${pct}</strong></div>`;
+    const attTableRows = attRows.map(a => `
+      <tr>
+        <td>${escapeHtml(formatDate(a.date))}</td>
+        <td>${escapeHtml(a.batch_name || "Batch")}</td>
+        <td>${attendanceBadge(a.status)}</td>
+      </tr>`).join("");
+    container.innerHTML = `
+      <div class="att-summary-grid">${attCards}</div>
+      <div class="table-panel">
+        <div class="table-heading"><h3>My Attendance Record</h3>
+          <span class="cell-note">P = Present · L = Late · A = Absent (late counts as attended)</span>
+        </div>
+        ${attRows.length
+          ? `<div class="table-scroll"><table><thead><tr><th>Date</th><th>Batch</th><th>Status</th></tr></thead><tbody>${attTableRows}</tbody></table></div>`
+          : renderEmptyState({ title: "No attendance marked yet", message: "Your teacher's daily attendance will appear here.", icon: "🗓️" })}
+      </div>`;
   } else if (activeTab === "fees") {
     const rows = fees.map(f => {
       let action = "-";

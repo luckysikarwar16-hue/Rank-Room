@@ -1,6 +1,6 @@
 let currentSession = null;
 let activeTab = "child";
-let wsData = { results: [], fees: [], announcements: [], parentLinks: [] };
+let wsData = { results: [], fees: [], announcements: [], parentLinks: [], attendance: [] };
 let activePayFeeId = null;
 let parentViewLoaded = false;
 
@@ -109,35 +109,96 @@ function renderTab() {
 
   const container = document.getElementById("roleContent");
   if (activeTab === "child") {
-    const childRows = links.map(l => `
-      <tr>
-        <td><strong>${escapeHtml(l.student_name || "Child")}</strong></td>
-        <td>${escapeHtml(l.student_username || "-")}</td>
-        <td>${escapeHtml(l.batch_names || "No batch assigned")}</td>
-      </tr>
-    `).join("");
-    const emptyChildren = links.length === 0;
-    const resultsRows = results.map(r => `
-      <tr>
-        <td><strong>${escapeHtml(r.student_name || "Child")}</strong></td>
-        <td>${escapeHtml(r.test_title || r.title || "Test")}</td>
-        <td>${escapeHtml(formatDate(r.test_date))}</td>
-        <td>${escapeHtml(r.marks_obtained)} / ${escapeHtml(r.max_marks ?? "-")}</td>
-        <td>#${escapeHtml(r.rank_position ?? "-")}${r.is_topper ? ' <span class="badge paid">Topper</span>' : ""}</td>
-        <td>${escapeHtml(r.percentile ?? "-")}%</td>
-        <td>${escapeHtml(r.remarks || "-")}</td>
-      </tr>
-    `).join("");
-    const emptyResults = results.length === 0;
-    container.innerHTML = `
-      <div class="table-panel">
-        <div class="table-heading"><h3>Linked Children</h3></div>
-        ${emptyChildren ? renderEmptyState({ title: "No children linked yet", message: "Ask the institute office to link your account to a child.", icon: "👨‍👩‍👧" }) : `<div class="table-scroll"><table><thead><tr><th>Student</th><th>Username</th><th>Batches</th></tr></thead><tbody>${childRows}</tbody></table></div>`}
-      </div>
-      <div class="table-panel">
-        <div class="table-heading"><h3>Linked Child Results</h3></div>
-        ${emptyResults ? renderEmptyState({ title: "No results yet", message: "Results recorded for your linked child appear here.", icon: "📝" }) : `<div class="table-scroll"><table><thead><tr><th>Student</th><th>Test</th><th>Date</th><th>Marks</th><th>Rank</th><th>Percentile</th><th>Remarks</th></tr></thead><tbody>${resultsRows}</tbody></table></div>`}
-      </div>`;
+    const attendance = wsData.attendance || [];
+    const childrenCards = links.map((l) => {
+      const childResults = results.filter(r => r.student_membership_id === l.student_membership_id);
+      const childAttendance = attendance.filter(a => a.student_membership_id === l.student_membership_id);
+      const childFees = fees.filter(f => f.student_membership_id === l.student_membership_id);
+      const attSummary = summarizeAttendance(childAttendance);
+      const outstanding = childFees.reduce((sum, f) => sum + toAmount(f.outstanding), 0);
+      const initials = (l.student_name || "Child").split(/\s+/).map(w => w[0]).filter(Boolean).slice(0, 2).join("").toUpperCase();
+      const pct = (attSummary.percentage === null || attSummary.percentage === undefined) ? "—" : `${attSummary.percentage}%`;
+
+      const marksHtml = childResults.length ? `<div class="child-mini-list">${childResults.slice(0, 6).map(r => `
+        <div class="child-mini-row">
+          <div class="grow">
+            <strong>${escapeHtml(r.test_title || r.title || "Test")}</strong>
+            <div class="cell-note">${escapeHtml(formatDate(r.test_date))} · Rank #${escapeHtml(r.rank_position ?? "—")} · ${escapeHtml(r.percentile ?? "—")}%</div>
+          </div>
+          <span class="badge">${escapeHtml(r.marks_obtained)} / ${escapeHtml(r.max_marks ?? "—")}</span>
+        </div>`).join("")}
+        ${childResults.length > 6 ? `<div class="cell-note">Showing latest 6 of ${childResults.length} results.</div>` : ""}
+      </div>` : `<p class="child-empty">No marks published for this child yet.</p>`;
+
+      const attHtml = childAttendance.length ? `
+        <div class="att-summary-grid" style="margin:0 0 10px;">
+          <div class="att-stat present"><span>Present</span><strong>${attSummary.PRESENT}</strong></div>
+          <div class="att-stat late"><span>Late</span><strong>${attSummary.LATE}</strong></div>
+          <div class="att-stat absent"><span>Absent</span><strong>${attSummary.ABSENT}</strong></div>
+          <div class="att-stat percent"><span>Attendance</span><strong>${pct}</strong></div>
+        </div>
+        <div class="child-mini-list">${childAttendance.slice(0, 5).map(a => `
+          <div class="child-mini-row">
+            <div class="grow"><strong>${escapeHtml(formatDate(a.date))}</strong><div class="cell-note">${escapeHtml(a.batch_name || "Batch")}</div></div>
+            ${attendanceBadge(a.status)}
+          </div>`).join("")}
+        </div>
+        ${childAttendance.length > 5 ? `<div class="cell-note" style="margin-top:6px;">Showing latest 5 of ${childAttendance.length} attendance days.</div>` : ""}
+      ` : `<p class="child-empty">Attendance has not been marked for this child yet.</p>`;
+
+      const feesHtml = childFees.length ? `<div class="child-mini-list">${childFees.map(f => {
+        let action = "";
+        if (f.payable) {
+          action = `<button type="button" class="small-btn primary" data-action="pay" data-fee-id="${escapeHtml(f.id)}">Pay UPI</button>`;
+        } else if (f.status === "PENDING_VERIFICATION") {
+          action = `<span class="cell-note">Verification pending</span>`;
+        }
+        return `
+        <div class="child-mini-row">
+          <div class="grow">
+            <strong>${escapeHtml(f.title)}</strong>
+            <div class="cell-note">${f.due_date ? `Due ${escapeHtml(formatDate(f.due_date))} · ` : ""}${escapeHtml(money(f.outstanding))} due</div>
+          </div>
+          <div class="inline-actions">${statusBadge(f.status)}${action}</div>
+        </div>`;
+      }).join("")}</div>` : `<p class="child-empty">No fee demands for this child.</p>`;
+
+      return `
+      <article class="child-card" data-child="${escapeHtml(l.student_membership_id)}">
+        <div class="child-card-head">
+          <div class="user-avatar" aria-hidden="true">${escapeHtml(initials || "ST")}</div>
+          <div class="grow">
+            <h3>${escapeHtml(l.student_name || "Child")}</h3>
+            <div class="cell-note">${escapeHtml(l.student_username || "")}${l.batch_names ? ` · ${escapeHtml(l.batch_names)}` : ""}</div>
+          </div>
+          <div class="child-head-stats">
+            <span class="child-pill">Tests <b>${childResults.length}</b></span>
+            <span class="child-pill">Attendance <b>${pct}</b></span>
+            <span class="child-pill">Fees due <b>${escapeHtml(money(outstanding))}</b></span>
+          </div>
+        </div>
+        <div class="child-sections">
+          <section class="child-section">
+            <div class="child-section-head"><h4><i class="fa-solid fa-trophy" aria-hidden="true"></i> Marks &amp; Rank</h4></div>
+            ${marksHtml}
+          </section>
+          <section class="child-section">
+            <div class="child-section-head"><h4><i class="fa-solid fa-calendar-check" aria-hidden="true"></i> Attendance</h4>
+              <span class="cell-note">P Present · L Late · A Absent</span>
+            </div>
+            ${attHtml}
+          </section>
+          <section class="child-section fees">
+            <div class="child-section-head"><h4><i class="fa-solid fa-wallet" aria-hidden="true"></i> Fees &amp; UPI</h4></div>
+            ${feesHtml}
+          </section>
+        </div>
+      </article>`;
+    }).join("");
+
+    container.innerHTML = links.length
+      ? childrenCards
+      : `<div class="table-panel">${renderEmptyState({ title: "No children linked yet", message: "Ask the institute office to link your account to a child.", icon: "👨‍👩‍👧" })}</div>`;
   } else if (activeTab === "fees") {
     const rows = fees.map(f => {
       let action = "-";
@@ -194,6 +255,16 @@ function bindParentEvents(container) {
       const action = btn.dataset.action;
       if (action === "pay") {
         activePayFeeId = btn.dataset.feeId;
+        // Pay buttons also live inside per-child cards on the Child Progress tab:
+        // move to the Fees tab, keep the chosen fee open, and sync the sidebar highlight.
+        if (activeTab !== "fees") {
+          activeTab = "fees";
+          document.querySelectorAll(".sidebar-link[data-tab]").forEach((b) => {
+            const on = b.dataset.tab === "fees";
+            b.classList.toggle("active", on);
+            if (on) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current");
+          });
+        }
         renderTab();
         const panel = document.getElementById("payPanelTitle");
         if (panel) panel.scrollIntoView({ behavior: "smooth", block: "start" });

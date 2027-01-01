@@ -8,9 +8,13 @@ let teacherViewLoaded = false;
 
 const TABS = [
   { id: "batches", label: "Batches & Roster", icon: "fa-layer-group" },
+  { id: "attendance", label: "Attendance", icon: "fa-clipboard-user" },
   { id: "marks", label: "Tests & Marks", icon: "fa-pen-to-square" },
   { id: "notices", label: "Notices", icon: "fa-bullhorn" }
 ];
+
+// Draft attendance state survives the 10s auto-refresh re-render.
+let attState = { batchId: "", date: "", roster: [], summary: null, loadedKey: "", loading: false, saving: false };
 
 async function refreshCurrentView(silent = false) {
   const q = currentSession.activeInstituteId ? `?instituteId=${encodeURIComponent(currentSession.activeInstituteId)}` : "";
@@ -95,8 +99,196 @@ function renderBatchCards() {
   }).join("");
 }
 
+/* ---------------------------------------------------------------- attendance */
+function attTodayIso() { return new Date().toISOString().slice(0, 10); }
+
+function attEnsureDefaults() {
+  if (!attState.date) attState.date = attTodayIso();
+  const batches = wsData.batches || [];
+  if (!attState.batchId || !batches.some(b => b.id === attState.batchId)) {
+    attState.batchId = batches[0] ? batches[0].id : "";
+    attState.loadedKey = "";
+    attState.roster = [];
+    attState.summary = null;
+  }
+}
+
+function attSummaryHtml(summary) {
+  const s = summary || { PRESENT: 0, LATE: 0, ABSENT: 0, percentage: null };
+  const pct = (s.percentage === null || s.percentage === undefined) ? "—" : `${s.percentage}%`;
+  return `
+    <div class="att-stat present"><span>Present (P)</span><strong>${s.PRESENT || 0}</strong></div>
+    <div class="att-stat late"><span>Late (L)</span><strong>${s.LATE || 0}</strong></div>
+    <div class="att-stat absent"><span>Absent (A)</span><strong>${s.ABSENT || 0}</strong></div>
+    <div class="att-stat percent"><span>Attendance %</span><strong>${pct}</strong></div>`;
+}
+
+function attRosterHtml() {
+  if (attState.loading) return `<p class="empty-note">Loading attendance…</p>`;
+  if (!attState.batchId) {
+    return renderEmptyState({ title: "No batch assigned", message: "You need an assigned batch before marking attendance.", icon: "🗓️" });
+  }
+  const roster = attState.roster || [];
+  if (!roster.length) {
+    return renderEmptyState({ title: "No students in this batch", message: "Add students from Batches & Roster first.", icon: "👥" });
+  }
+  const rows = roster.map(stu => `
+    <tr>
+      <td><strong>${escapeHtml(stu.fullName || stu.username)}</strong><div class="cell-note">${escapeHtml(stu.username || "")}</div></td>
+      <td>
+        <div class="att-status-group" role="group" aria-label="Attendance for ${escapeHtml(stu.fullName || stu.username)}">
+          ${["PRESENT", "LATE", "ABSENT"].map(status => {
+            const meta = ATTENDANCE_META[status];
+            const pressed = stu.status === status;
+            return `<button type="button" class="att-btn ${pressed ? "is-" + meta.cls : ""}" data-att-student="${escapeHtml(stu.studentMembershipId)}" data-att-status="${status}" aria-pressed="${pressed ? "true" : "false"}" title="${meta.label}">
+              <span class="att-btn-letter">${meta.short}</span><span class="att-btn-label">${meta.label}</span>
+            </button>`;
+          }).join("")}
+        </div>
+      </td>
+    </tr>`).join("");
+  return `<div class="table-scroll"><table class="attendance-table"><thead><tr><th>Student</th><th>Mark (P / L / A)</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+}
+
+function paintAttendance() {
+  const wrap = document.getElementById("attRosterWrap");
+  if (wrap) wrap.innerHTML = attRosterHtml();
+  const sum = document.getElementById("attSummary");
+  if (sum) sum.innerHTML = attSummaryHtml(attState.summary);
+  const title = document.getElementById("attTableTitle");
+  if (title) {
+    const b = (wsData.batches || []).find(x => x.id === attState.batchId);
+    title.textContent = `Attendance — ${b ? b.name : "Batch"} · ${formatDate(attState.date)}`;
+  }
+  document.querySelectorAll(".att-btn[data-att-student]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      const stu = (attState.roster || []).find(x => x.studentMembershipId === btn.dataset.attStudent);
+      if (!stu) return;
+      // Tap the same mark again to clear it.
+      stu.status = stu.status === btn.dataset.attStatus ? null : btn.dataset.attStatus;
+      attState.summary = summarizeAttendance(attState.roster);
+      paintAttendance();
+    });
+  });
+}
+
+async function loadAttendance() {
+  if (!attState.batchId) {
+    attState.roster = [];
+    attState.summary = null;
+    paintAttendance();
+    return;
+  }
+  const key = `${attState.batchId}|${attState.date}`;
+  attState.loading = true;
+  paintAttendance();
+  try {
+    const q = `date=${encodeURIComponent(attState.date)}&instituteId=${encodeURIComponent(currentSession.activeInstituteId || "")}`;
+    const data = await apiFetch(`/batches/${encodeURIComponent(attState.batchId)}/attendance?${q}`);
+    attState.roster = data.roster || [];
+    attState.summary = data.summary || summarizeAttendance(attState.roster);
+    attState.loadedKey = key;
+  } catch (err) {
+    attState.roster = [];
+    attState.summary = null;
+    showBanner("bannerBox", err.message || "Could not load attendance", "err");
+  } finally {
+    attState.loading = false;
+    paintAttendance();
+  }
+}
+
+async function saveAttendance() {
+  if (attState.saving) return;
+  if (!attState.batchId) { showBanner("bannerBox", "Select a batch first.", "err"); return; }
+  const records = (attState.roster || [])
+    .filter(s => s.status)
+    .map(s => ({ studentMembershipId: s.studentMembershipId, status: s.status }));
+  if (!records.length) { showBanner("bannerBox", "Mark at least one student P, L or A before saving.", "err"); return; }
+  const btn = document.getElementById("attSaveBtn");
+  attState.saving = true;
+  if (btn) { btn.disabled = true; btn.textContent = "Saving…"; }
+  try {
+    const res = await apiFetch(`/batches/${encodeURIComponent(attState.batchId)}/attendance`, {
+      method: "POST",
+      body: JSON.stringify({ date: attState.date, records, instituteId: currentSession.activeInstituteId })
+    });
+    attState.roster = res.roster || attState.roster;
+    attState.summary = res.summary || summarizeAttendance(attState.roster);
+    attState.loadedKey = `${attState.batchId}|${attState.date}`;
+    showBanner("bannerBox", `Attendance saved for ${res.saved || records.length} student(s).`, "ok");
+    paintAttendance();
+  } catch (err) {
+    showBanner("bannerBox", err.message || "Could not save attendance", "err");
+  } finally {
+    attState.saving = false;
+    if (btn) { btn.disabled = false; btn.textContent = "Save Attendance"; }
+  }
+}
+
+function renderAttendanceTab(container) {
+  attEnsureDefaults();
+  const batches = wsData.batches || [];
+  const options = batches.length
+    ? batches.map(b => `<option value="${escapeHtml(b.id)}" ${b.id === attState.batchId ? "selected" : ""}>${escapeHtml(b.name)} — ${escapeHtml(b.subject)}</option>`).join("")
+    : `<option value="">No batches assigned yet</option>`;
+  container.innerHTML = `
+    <form class="form-card" id="attControls" autocomplete="off" onsubmit="return false;">
+      <h3>Mark Attendance</h3>
+      <div class="form-grid">
+        <div class="form-group">
+          <label for="attBatch">Batch</label>
+          <select id="attBatch" ${batches.length ? "" : "disabled"}>${options}</select>
+        </div>
+        <div class="form-group">
+          <label for="attDate">Attendance Date</label>
+          <input id="attDate" class="att-date-input" type="date" value="${escapeHtml(attState.date)}" max="${attTodayIso()}" />
+        </div>
+      </div>
+      <p class="helper-text">Choose a batch and date, tap <strong>P</strong> Present, <strong>L</strong> Late or <strong>A</strong> Absent for each student, then Save.</p>
+    </form>
+    <div class="table-panel">
+      <div class="table-heading">
+        <h3 id="attTableTitle">Attendance</h3>
+        <div class="att-legend" aria-hidden="true">
+          <span class="att-key"><span class="att-dot present"></span>P Present</span>
+          <span class="att-key"><span class="att-dot late"></span>L Late</span>
+          <span class="att-key"><span class="att-dot absent"></span>A Absent</span>
+        </div>
+      </div>
+      <div class="att-summary-grid" id="attSummary" style="padding:14px 16px 0;">${attSummaryHtml(attState.summary)}</div>
+      <div id="attRosterWrap">${attRosterHtml()}</div>
+      <div class="att-save-bar" style="padding:6px 16px 16px;">
+        <button type="button" class="primary-btn" id="attSaveBtn" ${batches.length ? "" : "disabled"}>Save Attendance</button>
+      </div>
+    </div>`;
+  const batchSel = document.getElementById("attBatch");
+  const dateInput = document.getElementById("attDate");
+  if (batchSel) batchSel.addEventListener("change", () => {
+    attState.batchId = batchSel.value;
+    attState.loadedKey = "";
+    attState.roster = [];
+    attState.summary = null;
+    loadAttendance();
+  });
+  if (dateInput) dateInput.addEventListener("change", () => {
+    if (!dateInput.value) return;
+    attState.date = dateInput.value;
+    attState.loadedKey = "";
+    loadAttendance();
+  });
+  const saveBtn = document.getElementById("attSaveBtn");
+  if (saveBtn) saveBtn.addEventListener("click", saveAttendance);
+  const key = `${attState.batchId}|${attState.date}`;
+  if (attState.batchId && attState.loadedKey !== key && !attState.loading) {
+    loadAttendance();
+  } else {
+    paintAttendance();
+  }
+}
+
 function renderTab() {
-  const headings = { batches: "Batches & Roster", marks: "Tests & Marks", notices: "Notices" };
+  const headings = { batches: "Batches & Roster", attendance: "Attendance", marks: "Tests & Marks", notices: "Notices" };
   document.getElementById("pageHeading").textContent = headings[activeTab] || "Batches";
 
   const tests = wsData.tests || [];
@@ -291,6 +483,8 @@ function renderTab() {
         await refreshCurrentView();
       } catch (err) { showBanner("bannerBox", err.message, "err"); } finally { btn.disabled = false; }
     });
+  } else if (activeTab === "attendance") {
+    renderAttendanceTab(container);
   } else {
     const rows = (wsData.announcements || []).map(a => {
       const own = a.created_by && a.created_by === currentSession.userId;

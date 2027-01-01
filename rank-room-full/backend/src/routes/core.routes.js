@@ -21,6 +21,7 @@ const {
   todayIsoDate
 } = require("../utils/security");
 const { computeRankings } = require("../utils/ranking");
+const { normalizeAttendanceStatus, summarizeAttendance } = require("../utils/attendance");
 const { buildUpiUri } = require("../utils/upi");
 const { makeCacheKey, withCache } = require("../middleware/cache");
 
@@ -483,12 +484,30 @@ router.get("/workspace/data", requireAuth, async (req, res, next) => {
          ORDER BY f.created_at DESC`,
         [instituteId, userId]
       );
-      return res.json({ institute: scope.institute, results, fees: feeRows.map(mapFeeRow), announcements });
+      const [attendanceRows] = await pool.query(
+        `SELECT a.attendance_date AS date, a.status, a.batch_id, b.name AS batch_name, a.updated_at
+           FROM attendance a
+           INNER JOIN memberships m ON m.id = a.student_membership_id
+           LEFT JOIN batches b ON b.id = a.batch_id
+          WHERE a.institute_id = ? AND m.user_id = ? AND m.role = 'STUDENT' AND m.status = 'ACTIVE'
+          ORDER BY a.attendance_date DESC, b.name ASC
+          LIMIT 500`,
+        [instituteId, userId]
+      );
+      const attendanceSummary = summarizeAttendance(attendanceRows);
+      return res.json({
+        institute: scope.institute,
+        results,
+        fees: feeRows.map(mapFeeRow),
+        attendance: attendanceRows,
+        attendanceSummary,
+        announcements
+      });
     }
 
     if (role === "PARENT") {
       const [results] = await pool.query(
-        `SELECT tr.marks_obtained, tr.rank_position, tr.percentile, tr.is_topper, tr.remarks,
+        `SELECT tr.student_membership_id, tr.marks_obtained, tr.rank_position, tr.percentile, tr.is_topper, tr.remarks,
                 t.id AS test_id, t.title AS test_title, t.max_marks, t.test_date, su.full_name AS student_name
          FROM parent_child_links pcl
          INNER JOIN memberships pm ON pm.id = pcl.parent_membership_id
@@ -531,9 +550,32 @@ router.get("/workspace/data", requireAuth, async (req, res, next) => {
          ORDER BY su.full_name ASC`,
         [instituteId, userId]
       );
+      const [attendanceRows] = await pool.query(
+        `SELECT a.student_membership_id, a.attendance_date AS date, a.status, a.batch_id,
+                b.name AS batch_name, su.full_name AS student_name, a.updated_at
+           FROM parent_child_links pcl
+           INNER JOIN memberships pm ON pm.id = pcl.parent_membership_id
+           INNER JOIN attendance a ON a.student_membership_id = pcl.student_membership_id
+                                  AND a.institute_id = pcl.institute_id
+           LEFT JOIN batches b ON b.id = a.batch_id
+           INNER JOIN memberships sm2 ON sm2.id = a.student_membership_id
+           INNER JOIN users su ON su.id = sm2.user_id
+          WHERE pcl.institute_id = ? AND pm.user_id = ? AND pm.role = 'PARENT' AND pm.status = 'ACTIVE'
+            AND sm2.status = 'ACTIVE' AND su.status = 'ACTIVE'
+          ORDER BY a.attendance_date DESC, su.full_name ASC
+          LIMIT 1000`,
+        [instituteId, userId]
+      );
       // Rename the child name column so it does not clash with submitted_by name.
       const fees = feeRows.map((row) => ({ ...mapFeeRow(row), student_name: row.student_name }));
-      return res.json({ institute: scope.institute, results, fees, announcements, parentLinks });
+      return res.json({
+        institute: scope.institute,
+        results,
+        fees,
+        attendance: attendanceRows,
+        announcements,
+        parentLinks
+      });
     }
 
     return forbidden(res, "Unsupported role");
@@ -988,6 +1030,143 @@ router.delete("/batches/:batchId/students/:studentMembershipId", requireAuth, re
     );
     const removed = Boolean(result && result.affectedRows > 0);
     return res.json({ ok: true, removed });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+/* ---------------------------------------------------------------- attendance */
+
+// Batch roster joined with the marks already saved for one date.
+async function loadAttendanceRoster(instituteId, batchId, date) {
+  const [roster] = await pool.query(
+    `SELECT bs.student_membership_id, u.username, u.full_name
+       FROM batch_students bs
+       INNER JOIN memberships m ON m.id = bs.student_membership_id
+       INNER JOIN users u ON u.id = m.user_id
+      WHERE bs.institute_id = ? AND bs.batch_id = ?
+        AND m.status = 'ACTIVE' AND u.status = 'ACTIVE' AND m.role = 'STUDENT'
+      ORDER BY u.full_name ASC`,
+    [instituteId, batchId]
+  );
+  const [marks] = await pool.query(
+    `SELECT student_membership_id, status, updated_at
+       FROM attendance
+      WHERE institute_id = ? AND batch_id = ? AND attendance_date = ?`,
+    [instituteId, batchId, date]
+  );
+  const byStudent = new Map(marks.map((m) => [m.student_membership_id, m]));
+  return roster.map((s) => {
+    const mark = byStudent.get(s.student_membership_id);
+    return {
+      studentMembershipId: s.student_membership_id,
+      username: s.username,
+      fullName: s.full_name,
+      status: mark ? mark.status : null,
+      updatedAt: mark ? mark.updated_at : null
+    };
+  });
+}
+
+// GET /api/batches/:batchId/attendance?date=YYYY-MM-DD (OWNER / TEACHER / SUPER_ADMIN)
+router.get("/batches/:batchId/attendance", requireAuth, requireRoles("OWNER", "TEACHER", "SUPER_ADMIN"), async (req, res, next) => {
+  try {
+    const scope = await resolveScopedInstitute(req);
+    if (!scope.instituteId) return res.status(scope.errorStatus).json({ error: scope.errorMessage });
+    const instituteId = scope.instituteId;
+    const batchId = cleanText(req.params?.batchId, 64);
+    if (!batchId) return badRequest(res, "batchId is required");
+    const date = isValidIsoDate(req.query?.date) ? req.query.date : todayIsoDate();
+
+    const [[batch]] = await pool.query(
+      `SELECT id, name FROM batches WHERE id = ? AND institute_id = ? LIMIT 1`,
+      [batchId, instituteId]
+    );
+    if (!batch) return notFound(res, "Batch not found in this institute");
+    if (!(await teacherOwnsBatch(req, instituteId, batchId))) {
+      return forbidden(res, "Teachers can only view attendance for their assigned batches");
+    }
+    const roster = await loadAttendanceRoster(instituteId, batchId, date);
+    const summary = summarizeAttendance(roster.map((r) => ({ status: r.status })));
+    return res.json({ date, batch: { id: batch.id, name: batch.name }, roster, summary });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// POST /api/batches/:batchId/attendance
+// body: { date?: YYYY-MM-DD, records: [{ studentMembershipId, status: P|L|A|PRESENT|LATE|ABSENT }] }
+router.post("/batches/:batchId/attendance", requireAuth, requireRoles("OWNER", "TEACHER", "SUPER_ADMIN"), async (req, res, next) => {
+  try {
+    const scope = await resolveScopedInstitute(req);
+    if (!scope.instituteId) return res.status(scope.errorStatus).json({ error: scope.errorMessage });
+    const instituteId = scope.instituteId;
+    const batchId = cleanText(req.params?.batchId, 64);
+    if (!batchId) return badRequest(res, "batchId is required");
+
+    const date = isValidIsoDate(req.body?.date) ? req.body.date : todayIsoDate();
+    const rawRecords = Array.isArray(req.body?.records) ? req.body.records : null;
+    if (!rawRecords) return badRequest(res, "records array is required");
+    if (rawRecords.length === 0) return badRequest(res, "Add attendance for at least one student");
+    if (rawRecords.length > 500) return badRequest(res, "At most 500 students can be marked at once");
+
+    const [[batch]] = await pool.query(
+      `SELECT id, name FROM batches WHERE id = ? AND institute_id = ? LIMIT 1`,
+      [batchId, instituteId]
+    );
+    if (!batch) return notFound(res, "Batch not found in this institute");
+    if (!(await teacherOwnsBatch(req, instituteId, batchId))) {
+      return forbidden(res, "Teachers can only mark attendance for their assigned batches");
+    }
+
+    // Normalise and de-duplicate marks (last submission for a student wins).
+    const marks = new Map();
+    for (const item of rawRecords) {
+      const studentMembershipId = cleanText(item?.studentMembershipId, 128);
+      const status = normalizeAttendanceStatus(item?.status);
+      if (!studentMembershipId || !status) {
+        return badRequest(res, "Each record needs a valid studentMembershipId and status (P, L or A)");
+      }
+      marks.set(studentMembershipId, status);
+    }
+
+    const roster = await loadAttendanceRoster(instituteId, batchId, date);
+    const rosterIds = new Set(roster.map((r) => r.studentMembershipId));
+    for (const studentMembershipId of marks.keys()) {
+      if (!rosterIds.has(studentMembershipId)) {
+        return badRequest(res, "One or more students are not enrolled in this batch");
+      }
+    }
+
+    const saved = await withTransaction(async (conn) => {
+      let count = 0;
+      for (const [studentMembershipId, status] of marks.entries()) {
+        const id = `att_${batchId}_${date}_${studentMembershipId}`;
+        await conn.query(
+          `INSERT INTO attendance (id, institute_id, batch_id, student_membership_id, attendance_date, status, marked_by)
+           VALUES (?, ?, ?, ?, ?, ?, ?)
+           ON DUPLICATE KEY UPDATE
+             status = ?,
+             marked_by = ?,
+             updated_at = NOW()`,
+          [id, instituteId, batchId, studentMembershipId, date, status, req.session.userId, status, req.session.userId]
+        );
+        count += 1;
+      }
+      const summary = summarizeAttendance([...marks.values()].map((status) => ({ status })));
+      await writeAudit(conn, {
+        instituteId,
+        actorUserId: req.session.userId,
+        action: "ATTENDANCE_MARK",
+        entityType: "attendance",
+        entityId: `${batchId}_${date}`,
+        details: { batchId, date, count, ...summary }
+      });
+      return { count, summary };
+    });
+
+    const freshRoster = await loadAttendanceRoster(instituteId, batchId, date);
+    return res.status(200).json({ ok: true, date, saved: saved.count, summary: saved.summary, roster: freshRoster });
   } catch (err) {
     return next(err);
   }

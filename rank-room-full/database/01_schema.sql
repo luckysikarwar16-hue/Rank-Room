@@ -130,6 +130,29 @@ CREATE TABLE IF NOT EXISTS batch_students (
   FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE SET NULL
 );
 
+-- Attendance: one row per batch + student + date; P = PRESENT, L = LATE, A = ABSENT.
+CREATE TABLE IF NOT EXISTS attendance (
+  id VARCHAR(255) PRIMARY KEY,
+  institute_id VARCHAR(64) NOT NULL,
+  batch_id VARCHAR(64) NOT NULL,
+  student_membership_id VARCHAR(128) NOT NULL,
+  attendance_date DATE NOT NULL,
+  status ENUM('PRESENT', 'LATE', 'ABSENT') NOT NULL,
+  marked_by VARCHAR(64) NULL,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  UNIQUE KEY uq_attendance_batch_date_student (batch_id, attendance_date, student_membership_id),
+  UNIQUE KEY uq_attendance_inst_id (institute_id, id),
+  INDEX idx_attendance_inst_date (institute_id, attendance_date),
+  INDEX idx_attendance_student (student_membership_id),
+  INDEX idx_attendance_batch_date (batch_id, attendance_date),
+  CONSTRAINT chk_attendance_status CHECK (status IN ('PRESENT', 'LATE', 'ABSENT')),
+  FOREIGN KEY (institute_id) REFERENCES institutes(id) ON DELETE CASCADE,
+  FOREIGN KEY (institute_id, batch_id) REFERENCES batches(institute_id, id) ON DELETE CASCADE,
+  FOREIGN KEY (institute_id, student_membership_id) REFERENCES memberships(institute_id, id) ON DELETE CASCADE,
+  FOREIGN KEY (marked_by) REFERENCES users(id) ON DELETE SET NULL
+);
+
 CREATE TABLE IF NOT EXISTS tests (
   id VARCHAR(64) PRIMARY KEY,
   institute_id VARCHAR(64) NOT NULL,

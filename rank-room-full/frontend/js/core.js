@@ -81,6 +81,43 @@ function statusBadge(status) {
   return `<span class="badge ${meta.cls}">${escapeHtml(meta.label)}</span>`;
 }
 
+/* ---------------------------------------------------------------- attendance */
+const ATTENDANCE_META = {
+  PRESENT: { label: "Present", short: "P", cls: "present" },
+  LATE: { label: "Late", short: "L", cls: "late" },
+  ABSENT: { label: "Absent", short: "A", cls: "absent" }
+};
+
+function normalizeAttendanceStatus(value) {
+  const key = String(value ?? "").trim().toUpperCase();
+  if (key === "P" || key === "PRESENT") return "PRESENT";
+  if (key === "L" || key === "LATE") return "LATE";
+  if (key === "A" || key === "ABSENT") return "ABSENT";
+  return null;
+}
+
+function attendanceBadge(status) {
+  const s = normalizeAttendanceStatus(status);
+  if (!s) return `<span class="badge att-badge unmarked">Not marked</span>`;
+  const meta = ATTENDANCE_META[s];
+  return `<span class="badge att-badge ${meta.cls}">${meta.short} · ${meta.label}</span>`;
+}
+
+function summarizeAttendance(rows) {
+  const summary = { PRESENT: 0, LATE: 0, ABSENT: 0, marked: 0, attended: 0, percentage: null };
+  for (const row of Array.isArray(rows) ? rows : []) {
+    const s = normalizeAttendanceStatus(row && row.status);
+    if (!s) continue;
+    summary[s] += 1;
+    summary.marked += 1;
+  }
+  summary.attended = summary.PRESENT + summary.LATE;
+  summary.percentage = summary.marked > 0
+    ? Math.round((summary.attended / summary.marked) * 10000) / 100
+    : null;
+  return summary;
+}
+
 /* ---------------------------------------------------------------- navigation */
 function isDashboardPage() {
   return window.location.pathname.includes("/dashboards/");

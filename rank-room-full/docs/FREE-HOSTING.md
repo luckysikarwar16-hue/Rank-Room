@@ -129,6 +129,23 @@ from the schema, and supports `DB_SSL=true` and `DB_ALLOW_PUBLIC_KEY_RETRIEVAL=t
 `delete` needs the `--service` flag because the linked service in the repo directory is the
 app, not the database.
 
+## Updating an existing deployment
+
+New releases are deployed with `railway up --detach --service rank-room`. When a release adds
+tables (for example attendance, migration `database/06_attendance.sql`), apply the migration to
+the existing MySQL service through the temporary TCP proxy before or right after deploying:
+
+```powershell
+railway tcp-proxy create --port 3306 --service MySQL --json   # note domain + proxyPort
+# set DB_HOST/DB_PORT to the proxy endpoint, DB_USER/DB_PASSWORD/DB_NAME from the MySQL vars,
+# and DB_ALLOW_PUBLIC_KEY_RETRIEVAL=true
+node backend/scripts/cloud-load-db.cjs schema database/06_attendance.sql
+railway tcp-proxy delete <proxy-id> --service MySQL --yes
+```
+
+The migration uses `CREATE TABLE IF NOT EXISTS`, so it is safe to re-run. Fresh installs already
+get the table from `database/01_schema.sql`.
+
 ## Post-deploy checklist
 
 - `GET https://rank-room-production.up.railway.app/api/health` returns `{"status":"ok"}` and
