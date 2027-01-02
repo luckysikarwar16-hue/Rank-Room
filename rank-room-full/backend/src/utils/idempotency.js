@@ -56,9 +56,13 @@ function idempotencyMiddleware(req, res, next) {
   const route = routeFor(req);
   const hash = requestFingerprint(req);
 
+  // Every awaited DB call below lives inside the try/catch, including pool.getConnection().
+  // A pool rejection (for example POOL_ENQUEUELIMIT under a burst) must degrade to "fail open",
+  // never become an unhandled rejection that terminates the Node process.
   (async () => {
-    const conn = await pool.getConnection();
+    let conn = null;
     try {
+      conn = await pool.getConnection();
       await conn.beginTransaction();
       await conn.query(
         `INSERT IGNORE INTO idempotency_keys (scope, route, idem_key, request_hash, expires_at)
@@ -90,13 +94,25 @@ function idempotencyMiddleware(req, res, next) {
       res.json = function (body) {
         saved = true;
         const status = this.statusCode;
+        let serialized;
+        try { serialized = JSON.stringify(body === undefined ? {} : body); }
+        catch { serialized = null; }
+        const send = () => {
+          try { originalJson(body); }
+          catch (err) { console.error("[idempotency] response send failed:", err && err.message ? err.message : err); }
+        };
+        if (serialized === null) {
+          // Unserializable response: still deliver it, just skip caching.
+          send();
+          return this;
+        }
         pool.query(
           `UPDATE idempotency_keys
            SET status_code = ?, response_json = ?, expires_at = DATE_ADD(NOW(), INTERVAL ? HOUR)
            WHERE scope = ? AND route = ? AND idem_key = ? AND request_hash = ?`,
-          [status, JSON.stringify(body === undefined ? {} : body).slice(0, 3000000), IDEM_TTL_HOURS, scope, route, key, hash]
-        ).catch((err) => console.error("[idempotency] failed to save response:", err.message))
-          .finally(() => originalJson(body));
+          [status, serialized.slice(0, 3000000), IDEM_TTL_HOURS, scope, route, key, hash]
+        ).catch((err) => console.error("[idempotency] failed to save response:", err && err.message ? err.message : err))
+          .finally(send);
         return this;
       };
       res.once("close", () => {
@@ -108,13 +124,18 @@ function idempotencyMiddleware(req, res, next) {
       if (Math.random() < 0.01) cleanupExpired();
       return next();
     } catch (err) {
-      try { await conn.rollback(); } catch { /* ignore */ }
-      console.error("[idempotency] error:", err.message);
-      return next(); // fail open: never block legitimate traffic
+      if (conn) { try { await conn.rollback(); } catch { /* ignore */ } }
+      console.error("[idempotency] error:", err && err.message ? err.message : err);
+      if (!res.headersSent) return next(); // fail open: never block legitimate traffic
+      return undefined;
     } finally {
-      conn.release();
+      if (conn) conn.release();
     }
-  })();
+  })().catch((err) => {
+    // Last-resort guard: the middleware must never produce an unhandled rejection.
+    console.error("[idempotency] unexpected error:", err && err.message ? err.message : err);
+    if (!res.headersSent) next();
+  });
 }
 
 module.exports = { idempotencyMiddleware, stableStringify, requestFingerprint, scopeFor, routeFor, cleanupExpired };

@@ -52,8 +52,11 @@ function invalidateOnMutation(req, res, next) {
   res.json = function (body) {
     if (this.statusCode >= 200 && this.statusCode < 300) {
       cache.invalidatePrefix(CACHE_NAMESPACE)
-        .catch((err) => console.warn("[cache] invalidation error:", err.message))
-        .finally(() => originalJson(body));
+        .catch((err) => console.warn("[cache] invalidation error:", err && err.message ? err.message : err))
+        .finally(() => {
+          try { originalJson(body); }
+          catch (err) { console.error("[cache] response send failed:", err && err.message ? err.message : err); }
+        });
       return this;
     }
     return originalJson(body);

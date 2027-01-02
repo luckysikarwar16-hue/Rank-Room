@@ -243,6 +243,10 @@ app.use((err, _req, res, _next) => {
   if (err && err.type === "entity.too.large") {
     return res.status(413).json({ error: "Payload too large" });
   }
+  if (err && err.code === "POOL_ENQUEUELIMIT") {
+    res.set("Retry-After", "1");
+    return res.status(503).json({ error: "Server is busy. Please try again shortly." });
+  }
   if (err && err.message && err.message.startsWith("CORS blocked")) {
     return res.status(403).json({ error: "Origin not permitted by CORS policy" });
   }
@@ -275,6 +279,11 @@ function registerSignalHandlers() {
   signalsRegistered = true;
   process.on("SIGINT", () => { shutdown("SIGINT").catch(() => process.exit(1)); });
   process.on("SIGTERM", () => { shutdown("SIGTERM").catch(() => process.exit(1)); });
+  // Last-resort guard: log stray rejected promises instead of letting Node terminate the
+  // worker on them. Route/middleware bugs should still be fixed at the source.
+  process.on("unhandledRejection", (reason) => {
+    console.error("[RankRoom] unhandledRejection:", reason && reason.code ? reason.code : (reason && reason.message ? reason.message : reason));
+  });
 }
 
 function start() {

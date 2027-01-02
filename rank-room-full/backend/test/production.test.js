@@ -19,7 +19,7 @@ const {
   resetLoginLockMemory,
   LOGIN_MAX_FAILURES
 } = require("../src/utils/loginLock");
-const { buildPoolOptions, getPoolStats } = require("../src/db");
+const { pool, buildPoolOptions, getPoolStats } = require("../src/db");
 const { resolveWorkerCount } = require("../src/utils/loadBalancer");
 const { backoffSeconds } = require("../src/utils/jobQueue");
 
@@ -77,6 +77,40 @@ test("idempotency middleware rejects malformed keys", async () => {
   idempotencyMiddleware(req, res, () => {});
   await new Promise((r) => setTimeout(r, 20));
   assert.equal(res.statusCode, 400);
+});
+
+test("idempotency middleware fails open when the DB pool rejects (no unhandled rejection)", async () => {
+  // Regression: pool.getConnection() used to be called outside try/catch inside an
+  // un-awaited async IIFE. A burst of requests with Idempotency-Key headers could exceed the
+  // pool queue limit (POOL_ENQUEUELIMIT) and terminate the process via unhandled rejection.
+  const originalGetConnection = pool.getConnection;
+  let unhandled = null;
+  const onUnhandled = (reason) => { unhandled = reason; };
+  process.on("unhandledRejection", onUnhandled);
+  const req = {
+    method: "POST",
+    path: "/x",
+    baseUrl: "",
+    body: {},
+    headers: { "idempotency-key": "pool-down-probe" }
+  };
+  const res = { headersSent: false, set() { return this; } };
+  let nextCalls = 0;
+  try {
+    pool.getConnection = async () => {
+      const err = new Error("Queue limit reached.");
+      err.code = "POOL_ENQUEUELIMIT";
+      throw err;
+    };
+    idempotencyMiddleware(req, res, () => { nextCalls += 1; });
+    await new Promise((r) => setTimeout(r, 60));
+  } finally {
+    pool.getConnection = originalGetConnection;
+    process.removeListener("unhandledRejection", onUnhandled);
+  }
+  assert.equal(nextCalls, 1);
+  assert.equal(unhandled, null);
+  assert.equal(res.statusCode, undefined);
 });
 
 test("apiTimeout middleware returns a 504 JSON for hung /api requests", async () => {
