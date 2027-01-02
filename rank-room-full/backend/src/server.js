@@ -13,6 +13,7 @@ const { apiTimeout } = require("./utils/timeout");
 const { idempotencyMiddleware } = require("./utils/idempotency");
 const { invalidateOnMutation } = require("./middleware/cache");
 const { cache } = require("./utils/cache");
+const { createRateLimitStore } = require("./utils/rateLimitStore");
 const queue = require("./utils/jobQueue");
 const backup = require("./utils/backup");
 const rollback = require("./utils/rollback");
@@ -123,41 +124,51 @@ app.use(express.json({ limit: "512kb" }));
 // Inbound API request timeout (504 JSON) + idempotency for mutating requests
 app.use(apiTimeout());
 
-// Rate limiters
+// Rate limiters. Each limiter gets its own store: Redis-backed when REDIS_URL is set so
+// cluster workers / multiple replicas share counters, otherwise an in-process store.
+// Redis failures fall back to memory through a circuit breaker (see utils/rateLimitStore.js).
+const RATE_LIMIT_WINDOW_MS = Number(process.env.RATE_LIMIT_WINDOW_MS || 60000);
+const RESET_WINDOW_MS = 15 * 60 * 1000;
+const ENQUIRY_WINDOW_MS = 10 * 60 * 1000;
+
 const globalLimiter = rateLimit({
-  windowMs: Number(process.env.RATE_LIMIT_WINDOW_MS || 60000),
+  windowMs: RATE_LIMIT_WINDOW_MS,
   max: Number(process.env.RATE_LIMIT_MAX || 120),
   standardHeaders: true,
   legacyHeaders: false,
+  store: createRateLimitStore("global", { windowMs: RATE_LIMIT_WINDOW_MS }),
   message: { error: "Too many requests, please try again later." }
 });
 
 const authLimiter = rateLimit({
-  windowMs: Number(process.env.RATE_LIMIT_WINDOW_MS || 60000),
+  windowMs: RATE_LIMIT_WINDOW_MS,
   max: Number(process.env.AUTH_RATE_LIMIT_MAX || 10),
   standardHeaders: true,
   legacyHeaders: false,
   skipSuccessfulRequests: true,
+  store: createRateLimitStore("auth", { windowMs: RATE_LIMIT_WINDOW_MS }),
   message: { error: "Too many login attempts. Please wait a minute and try again." }
 });
 
 // Forgot-password requests and reset-token redemptions each have their own limiter bucket,
 // so a burst of forgot requests cannot block a legitimate token redemption (and vice versa).
-const makeResetLimiter = () => rateLimit({
-  windowMs: 15 * 60 * 1000,
+const makeResetLimiter = (name) => rateLimit({
+  windowMs: RESET_WINDOW_MS,
   max: Number(process.env.RESET_RATE_LIMIT_MAX || 5),
   standardHeaders: true,
   legacyHeaders: false,
+  store: createRateLimitStore(name, { windowMs: RESET_WINDOW_MS }),
   message: { error: "Too many password reset requests. Please wait and try again." }
 });
-const forgotLimiter = makeResetLimiter();
-const resetLimiter = makeResetLimiter();
+const forgotLimiter = makeResetLimiter("forgot");
+const resetLimiter = makeResetLimiter("reset");
 
 const enquiryLimiter = rateLimit({
-  windowMs: 10 * 60 * 1000,
+  windowMs: ENQUIRY_WINDOW_MS,
   max: Number(process.env.ENQUIRY_RATE_LIMIT_MAX || 5),
   standardHeaders: true,
   legacyHeaders: false,
+  store: createRateLimitStore("enquiry", { windowMs: ENQUIRY_WINDOW_MS }),
   message: { error: "Too many enquiries submitted. Please wait and try again." }
 });
 
@@ -256,12 +267,23 @@ const JOB_HANDLERS = {
 };
 
 let server;
+let signalsRegistered = false;
+let shuttingDown = false;
+
+function registerSignalHandlers() {
+  if (signalsRegistered) return;
+  signalsRegistered = true;
+  process.on("SIGINT", () => { shutdown("SIGINT").catch(() => process.exit(1)); });
+  process.on("SIGTERM", () => { shutdown("SIGTERM").catch(() => process.exit(1)); });
+}
+
 function start() {
   // Some shared hosts (e.g. alwaysdata) require binding to the provided HOST/IP
   // as well as PORT; cloud PaaS platforms (Render, Railway, Fly) leave HOST unset.
   const HOST = process.env.HOST || process.env.IP || undefined;
+  registerSignalHandlers();
   server = app.listen(PORT, HOST, () => {
-    console.log(`Rank Room listening on ${HOST || "0.0.0.0"}:${PORT}`);
+    console.log(`Rank Room listening on ${HOST || "0.0.0.0"}:${PORT} (pid ${process.pid})`);
   });
   // Bound inbound request/header lifetime (API timeout middleware sends clean 504 JSON).
   const timeoutMs = Number(process.env.API_TIMEOUT_MS || 30000);
@@ -282,6 +304,8 @@ function start() {
 }
 
 async function shutdown(signal) {
+  if (shuttingDown) return;
+  shuttingDown = true;
   console.log(`[server] ${signal} received, shutting down...`);
   const force = setTimeout(() => process.exit(1), 10000);
   force.unref();
@@ -296,10 +320,17 @@ async function shutdown(signal) {
   process.exit(0);
 }
 
-if (require.main === module) {
-  start();
-  process.on("SIGINT", () => { shutdown("SIGINT").catch(() => process.exit(1)); });
-  process.on("SIGTERM", () => { shutdown("SIGTERM").catch(() => process.exit(1)); });
-}
-
 module.exports = app;
+module.exports.start = start;
+module.exports.shutdown = shutdown;
+
+if (require.main === module) {
+  const requestedWorkers = String(process.env.CLUSTER_WORKERS || "1").trim().toLowerCase();
+  const wantsCluster = requestedWorkers !== "" && requestedWorkers !== "1" && requestedWorkers !== "single";
+  if (wantsCluster) {
+    // `CLUSTER_WORKERS=2` (or "auto") works with either `node src/server.js` or `node src/cluster.js`.
+    require("./utils/loadBalancer").startCluster({ entry: __filename });
+  } else {
+    start();
+  }
+}

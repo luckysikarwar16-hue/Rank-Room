@@ -8,11 +8,11 @@ const net = require("net");
 const CRLF = "\r\n";
 
 function encodeResp(args) {
-  const parts = [`*${args.length}${CRLF}`];
+  const parts = [Buffer.from(`*${args.length}${CRLF}`, "utf8")];
   for (const arg of args) {
     const s = Buffer.isBuffer(arg) ? arg : Buffer.from(String(arg), "utf8");
-    parts.push(`$${s.length}${CRLF}`);
-    parts.push(s, CRLF);
+    parts.push(Buffer.from(`$${s.length}${CRLF}`, "utf8"));
+    parts.push(s, Buffer.from(CRLF, "utf8"));
   }
   return Buffer.concat(parts);
 }
@@ -73,6 +73,7 @@ class RespClient {
     this.ready = false;
     this.closed = false;
     this.lastError = null;
+    this._connecting = null;
   }
 
   _failPending(err) {
@@ -86,7 +87,8 @@ class RespClient {
   connect() {
     if (this.ready && this.socket && !this.socket.destroyed) return Promise.resolve();
     if (this.closed) return Promise.reject(new Error("Redis client is closed"));
-    return new Promise((resolve, reject) => {
+    if (this._connecting) return this._connecting;
+    this._connecting = new Promise((resolve, reject) => {
       const socket = net.createConnection({ host: this.host, port: this.port });
       this.socket = socket;
       this.ready = false;
@@ -152,11 +154,16 @@ class RespClient {
         this.buffer = Buffer.alloc(0);
         this._failPending(new Error("Redis connection closed"));
       });
+    }).finally(() => {
+      this._connecting = null;
     });
+    return this._connecting;
   }
 
   _flushQueue() {
-    if (!this.ready || !this.socket || this.socket.destroyed) return;
+    // AUTH/SELECT are written while the client is still connecting (ready=false), so gate
+    // only on the socket being usable, not on this.ready.
+    if (!this.socket || this.socket.destroyed) return;
     while (this.queue.length) {
       const item = this.queue[0];
       if (item.sent) break;
@@ -170,8 +177,16 @@ class RespClient {
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         const idx = this.queue.findIndex((q) => q.resolve === resolve);
-        if (idx !== -1) this.queue.splice(idx, 1);
-        reject(new Error("Redis command timed out"));
+        if (idx === -1) return;
+        this.queue.splice(idx, 1);
+        const err = new Error("Redis command timed out");
+        this.lastError = err.message;
+        reject(err);
+        // A timed-out command may still be in flight on the socket; close it so a late
+        // reply cannot be matched to the next queued command.
+        this.ready = false;
+        if (this.socket) this.socket.destroy();
+        this._failPending(err);
       }, this.commandTimeoutMs);
       this.queue.push({ args, resolve, reject, timer, sent: false });
       this._flushQueue();
@@ -282,7 +297,13 @@ class CacheService {
     this.statsData = { hits: 0, misses: 0, sets: 0, invalidations: 0, redisErrors: 0 };
     this.lastBackend = "memory";
     if (this.redisUrl) {
-      try { this.redis = new RespClient(this.redisUrl, options); }
+      try {
+        this.redis = new RespClient(this.redisUrl, {
+          commandTimeoutMs: 1500,
+          connectTimeoutMs: 3000,
+          ...options
+        });
+      }
       catch (err) { console.error("[cache] invalid REDIS_URL:", err.message); this.redis = null; }
     }
   }

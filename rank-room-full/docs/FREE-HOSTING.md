@@ -10,10 +10,12 @@ needed. The primary zero-cost target is **Railway Free** (no credit card require
 | --- | --- |
 | Public URL | https://rank-room-production.up.railway.app |
 | Railway project | `rank-room` |
-| App service | `rank-room` (built from `Dockerfile` via `railway.json`) |
+| App service | `rank-room` (built from `Dockerfile` via `railway.json`, `CLUSTER_WORKERS=2`) |
 | Database service | `MySQL` (official MySQL 9 template, single node, private networking only) |
+| Cache service | `Redis` (official Redis 8.2 template, private networking only; wired as `REDIS_URL`) |
 | App port | `8080` (set `PORT=8080`; the service domain targets port 8080) |
 | Database | `railway`, user `root`, random password in the `MySQL` service variables |
+| Scaling & resilience | See [SCALING.md](SCALING.md) for the feature matrix, configuration and measured load-test results |
 
 The database was loaded with schema `database/01_schema.sql` (works as-is on MySQL 9,
 including the functional unique index on `tests`) plus a data-only export of the local
@@ -25,9 +27,16 @@ TCP proxy on the MySQL service, which was deleted after loading.
 
 | Piece | Railway resource | Notes |
 | --- | --- | --- |
-| Web app + API + frontend | Service `rank-room` | `railway.json` sets the Docker builder and `/api/health` healthcheck |
+| Web app + API + frontend | Service `rank-room` | `railway.json` sets the Docker builder and `/api/health` healthcheck; the Dockerfile starts `backend/src/cluster.js`, which runs 2 Express workers (`CLUSTER_WORKERS=2`) sharing one public port |
 | Database | Service `MySQL` | 0.5 GB volume; reachable only on the project's private network |
+| Response cache, rate-limit counters, login lock | Service `Redis` | `redis:8.2`, private network only; `rank-room` gets `REDIS_URL=${{Redis.REDIS_URL}}`. If Redis is unreachable, each feature falls back to memory through a circuit breaker |
 | Public URL | `https://<service>.up.railway.app` | Automatic TLS; custom domains on container services need the paid Hobby plan |
+
+Request flow on the live deployment: Railway edge (TLS, port 8080) -> `rank-room` container ->
+Node cluster primary (PID 1) -> 2 Express workers (round-robin) -> MySQL / Redis over the
+private network. Because sessions, jobs and data live in MySQL and limits/cache live in Redis,
+no sticky sessions are needed. `GET /api/ops/infrastructure` (Super Admin) shows the worker
+PID, active cache backend, Redis limiter/lock stats, breakers, DB pool stats and queue counts.
 
 ## Free plan limits to know
 
@@ -38,8 +47,18 @@ TCP proxy on the MySQL service, which was deleted after loading.
   wake on the next request. The first request after a pause can take a while (the database
   restarts on its next connection); reload once if the first login times out.
 - Per service: 0.5 GB RAM, 1 vCPU; one 0.5 GB volume per project; up to 3 services in one project.
+  The current deployment already uses all three services (`MySQL`, `Redis`, `rank-room`) and
+  two volumes; adding another service requires removing one or moving to a paid plan.
+- **One replica only:** Railway Free does not run multiple replicas of the app service and has no
+  auto-scaler. The 2 cluster workers share the container's single vCPU - they help overlap
+  I/O-bound waits and keep the service up while a worker restarts, but they do not add CPU
+  capacity. Real horizontal load balancing/auto-scaling configs for a paid plan or VMs are in
+  `deploy/nginx.conf` and `deploy/pm2.config.cjs` (see [SCALING.md](SCALING.md)).
 - Accounts signed up without GitHub verification may be on the Limited Trial, which restricts
   outbound network access. Rank Room only uses Railway's private network, so it is unaffected.
+- Redis is also subject to free-plan sleeping. The first request after a pause may take longer
+  while Redis wakes; the cache limiter/login-lock clients time out and use their in-process
+  memory fallback in the meantime, so requests still succeed.
 
 ### Settings that keep the free plan truly free
 
@@ -66,11 +85,20 @@ TCP proxy on the MySQL service, which was deleted after loading.
 | `DB_USER` / `DB_PASSWORD` / `DB_NAME` | `MySQL` service's `MYSQLUSER` / `MYSQLPASSWORD` / `MYSQLDATABASE` |
 | `DB_ALLOW_PUBLIC_KEY_RETRIEVAL` | `true` (MySQL 9 `caching_sha2_password` over the private network without TLS) |
 | `DB_MAX_IDLE` / `DB_IDLE_TIMEOUT_MS` | `2` / `30000` |
-| `RATE_LIMIT_WINDOW_MS` / `RATE_LIMIT_MAX` | `60000` / `120` |
+| `DB_CONNECTION_LIMIT` / `DB_QUEUE_LIMIT` / `DB_CONNECT_TIMEOUT_MS` | optional - defaults `10` / `100` / `10000` per worker (`DB_WAIT_FOR_CONNECTIONS=true`, `DB_KEEP_ALIVE=true`) |
+| `REDIS_URL` | `${{Redis.REDIS_URL}}` (Railway variable reference; do not paste the raw password) |
+| `REDIS_COMMAND_TIMEOUT_MS` / `REDIS_CONNECT_TIMEOUT_MS` | optional - defaults `1500` / `3000` |
+| `CLUSTER_WORKERS` | `2` (in-container Node cluster workers; `1` for single process, `auto` = CPU count capped at 8) |
+| `RATE_LIMIT_WINDOW_MS` / `RATE_LIMIT_MAX` | `60000` / `120` (shared across both workers via Redis) |
 | `AUTH_RATE_LIMIT_MAX` / `RESET_RATE_LIMIT_MAX` / `ENQUIRY_RATE_LIMIT_MAX` | `10` / `5` / `5` |
+| `RATE_LIMIT_BREAKER_THRESHOLD` / `RATE_LIMIT_BREAKER_RESET_MS` | optional - defaults `3` / `15000` |
+| `LOGIN_LOCK_BREAKER_THRESHOLD` / `LOGIN_LOCK_BREAKER_RESET_MS` | optional - defaults `3` / `15000` |
+| `API_TIMEOUT_MS` | optional - default `30000` (JSON 504 on hung `/api` requests) |
 | `EXPOSE_RESET_TOKEN` | `false` |
 | `JOB_WORKER_ENABLED` | `false` (see above) |
-| `BACKUP_SCHEDULER_ENABLED` | `false` |
+| `JOB_WORKER_INTERVAL_MS` | optional - default `1000` when the worker is enabled |
+| `BACKUP_SCHEDULER_ENABLED` / `BACKUP_INTERVAL_MS` | `false` / optional default `21600000` |
+| `AUTO_ROLLBACK` | unset (`false`) |
 
 `CORS_ORIGINS` can stay empty: the frontend is served from the same origin as the API.
 `DB_SSL` is not needed for Railway's private network; enable it only for managed providers
@@ -84,6 +112,7 @@ Run all commands from the repository root (the directory linked to the Railway p
 ```powershell
 railway init --name rank-room
 railway add --database mysql --service mysql   # Railway names the service "MySQL"
+railway add --database redis --service redis   # Railway names the service "Redis"
 railway add --service rank-room
 
 # Credentials from the MySQL service
@@ -92,6 +121,7 @@ railway variable set --service rank-room --skip-deploys `
   NODE_ENV=production PORT=8080 TRUST_PROXY=1 `
   "DB_HOST=$($mv.MYSQLHOST)" "DB_PORT=$($mv.MYSQLPORT)" "DB_USER=$($mv.MYSQLUSER)" "DB_NAME=$($mv.MYSQLDATABASE)" `
   DB_ALLOW_PUBLIC_KEY_RETRIEVAL=true DB_MAX_IDLE=2 DB_IDLE_TIMEOUT_MS=30000 `
+  "REDIS_URL=`${{Redis.REDIS_URL}}" CLUSTER_WORKERS=2 `
   RATE_LIMIT_WINDOW_MS=60000 RATE_LIMIT_MAX=120 AUTH_RATE_LIMIT_MAX=10 `
   RESET_RATE_LIMIT_MAX=5 ENQUIRY_RATE_LIMIT_MAX=5 `
   EXPOSE_RESET_TOKEN=false JOB_WORKER_ENABLED=false BACKUP_SCHEDULER_ENABLED=false
@@ -100,6 +130,12 @@ $mv.MYSQLPASSWORD | railway variable set DB_PASSWORD --stdin --service rank-room
 railway up --detach --service rank-room
 railway domain --service rank-room --port 8080
 ```
+
+PowerShell note: backtick-escape `${{Redis.REDIS_URL}}` in double quotes (or wrap the whole
+`KEY=value` argument in single quotes) so PowerShell passes the literal Railway reference
+string instead of expanding it. `railway variables --service rank-room` should show
+`REDIS_URL=redis://default:...@redis.railway.internal:6379` after Railway resolves the
+reference.
 
 Notes:
 - If `railway variables --service MySQL --json` prints a deprecation warning line before the
@@ -131,8 +167,17 @@ app, not the database.
 
 ## Updating an existing deployment
 
-New releases are deployed with `railway up --detach --service rank-room`. When a release adds
-tables (for example attendance, migration `database/06_attendance.sql`), apply the migration to
+New releases are deployed with `railway up --detach --service rank-room`. To add the Redis
+service and shared-store/cluster settings to an existing deployment without a full rebuild:
+
+```powershell
+railway add --database redis --service redis --json
+railway variable set 'REDIS_URL=${{Redis.REDIS_URL}}' --service rank-room --skip-deploys
+railway variable set 'CLUSTER_WORKERS=2' --service rank-room --skip-deploys
+railway up --detach --service rank-room
+```
+
+When a release adds tables (for example attendance, migration `database/06_attendance.sql`), apply the migration to
 the existing MySQL service through the temporary TCP proxy before or right after deploying:
 
 ```powershell
@@ -152,6 +197,13 @@ get the table from `database/01_schema.sql`.
   the landing page loads.
 - Log in as `owner_demo` / `RankRoom@2026` (or `admin_super` / `RankRoom@2026`), open the
   dashboard, rank room, fees and enquiries.
+- As `admin_super`, call `GET /api/auth/me`, then `GET /api/admin/overview` twice (expect
+  `X-Cache: MISS` then `X-Cache: HIT`), then `GET /api/ops/infrastructure` and confirm
+  `config.clusterWorkers` is 2, `config.redisConfigured` is true, `cache.backend` is `redis`,
+  `cache.redisErrors` is 0, limiters show `redisHits > 0` with `breaker.state: "CLOSED"`,
+  and repeated calls return both worker PIDs (see the runbook in [SCALING.md](SCALING.md)).
+- Optional low-rate live smoke test (read-only GET, keep it short on Free):
+  `node loadtest/load-test.mjs --profile smoke --concurrency 5 --max-rps 8 --ramp-seconds 3 --steady-seconds 15 --confirm-authorized`
 - Change every demo password (they are published in `database/02_seed.sql`), or load only
   your real data.
 - Password reset delivery stays disabled until `PASSWORD_RESET_DELIVERY_URL` (and optional

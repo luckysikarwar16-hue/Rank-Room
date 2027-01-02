@@ -18,5 +18,8 @@ RUN mkdir -p /app/backend/backups && chown -R node:node /app/backend/backups
 USER node
 
 ENV PORT=3000
+# Single worker by default. Set CLUSTER_WORKERS=2 (or "auto") to run the built-in
+# Node cluster load balancer inside one container (see backend/src/utils/loadBalancer.js).
+ENV CLUSTER_WORKERS=1
 EXPOSE 3000
-CMD ["node", "backend/src/server.js"]
+CMD ["node", "backend/src/cluster.js"]

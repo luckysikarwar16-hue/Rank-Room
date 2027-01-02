@@ -19,6 +19,7 @@ npm-debug.log*
 backups/
 coverage/
 .nyc_output/
+loadtest/reports/
 
 # OS / editor cruft
 .DS_Store

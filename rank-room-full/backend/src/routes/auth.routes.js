@@ -14,6 +14,11 @@ const {
 } = require("../utils/security");
 const { requireAuth } = require("../middleware/auth");
 const queue = require("../utils/jobQueue");
+const {
+  getLoginLockRemainingMs,
+  recordLoginFailure,
+  clearLoginFailures
+} = require("../utils/loginLock");
 
 const router = express.Router();
 
@@ -21,45 +26,8 @@ const MAX_SESSIONS_PER_USER = 10;
 const RESET_TOKEN_MINUTES = 30;
 const isProd = process.env.NODE_ENV === "production";
 
-// A7: per-username failure backoff with a temporary lock. This in-memory map protects a
-// single API process; when running multiple instances, back it with a shared store (Redis).
-const LOGIN_FAIL_WINDOW_MS = 15 * 60 * 1000;
-const LOGIN_MAX_FAILURES = 8;
-const LOGIN_LOCK_MS = 15 * 60 * 1000;
-const loginFailureState = new Map();
-
-function getLoginLockRemainingMs(username) {
-  const entry = loginFailureState.get(username);
-  if (!entry) return 0;
-  const now = Date.now();
-  if (entry.lockedUntil && entry.lockedUntil > now) return entry.lockedUntil - now;
-  if (entry.lockedUntil || now - entry.firstAt > LOGIN_FAIL_WINDOW_MS) {
-    loginFailureState.delete(username);
-  }
-  return 0;
-}
-
-function recordLoginFailure(username) {
-  const now = Date.now();
-  let entry = loginFailureState.get(username);
-  if (!entry || now - entry.firstAt > LOGIN_FAIL_WINDOW_MS) {
-    entry = { count: 0, firstAt: now, lockedUntil: 0 };
-  }
-  entry.count += 1;
-  if (entry.count >= LOGIN_MAX_FAILURES) entry.lockedUntil = now + LOGIN_LOCK_MS;
-  loginFailureState.set(username, entry);
-  if (loginFailureState.size > 5000) {
-    for (const [key, val] of loginFailureState) {
-      if (now - val.firstAt > LOGIN_FAIL_WINDOW_MS && (!val.lockedUntil || val.lockedUntil <= now)) {
-        loginFailureState.delete(key);
-      }
-    }
-  }
-}
-
-function clearLoginFailures(username) {
-  loginFailureState.delete(username);
-}
+// A7: per-username failure backoff with a temporary lock. Backed by Redis when REDIS_URL
+// is set (shared across API processes), with an in-process fallback in utils/loginLock.js.
 
 async function loadWorkspaces(user) {
   const [memberships] = await pool.query(
@@ -125,7 +93,7 @@ router.post("/login", async (req, res, next) => {
     const username = normalizeUsername(rawUsername);
 
     // A7: temporary per-username lock after repeated failures (applies even if the IP changes).
-    const lockRemainingMs = getLoginLockRemainingMs(username);
+    const lockRemainingMs = await getLoginLockRemainingMs(username);
     if (lockRemainingMs > 0) {
       await verifyPasswordDummy(password);
       res.set("Retry-After", String(Math.ceil(lockRemainingMs / 1000)));
@@ -146,7 +114,7 @@ router.post("/login", async (req, res, next) => {
     // A3: always run password verification work even when the user is missing.
     if (!users.length) {
       await verifyPasswordDummy(password);
-      recordLoginFailure(username);
+      await recordLoginFailure(username);
       return res.status(401).json({ error: "Invalid username or password", code: "INVALID_CREDENTIALS" });
     }
 
@@ -154,11 +122,11 @@ router.post("/login", async (req, res, next) => {
     const ok = await verifyPassword(password, user.password_hash);
     if (!ok || user.status !== "ACTIVE") {
       await verifyPasswordDummy(password);
-      recordLoginFailure(username);
+      await recordLoginFailure(username);
       return res.status(401).json({ error: "Invalid username or password", code: "INVALID_CREDENTIALS" });
     }
 
-    clearLoginFailures(username);
+    await clearLoginFailures(username);
     const workspaces = await loadWorkspaces(user);
     if (!workspaces.length) {
       return res.status(403).json({ error: "No active workspace assigned to this account", code: "NO_WORKSPACE" });

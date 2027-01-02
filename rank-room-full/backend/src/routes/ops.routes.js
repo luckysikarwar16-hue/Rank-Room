@@ -4,10 +4,14 @@
 const express = require("express");
 const { requireAuth, requireRoles } = require("../middleware/auth");
 const { cache } = require("../utils/cache");
+const { getPoolStats } = require("../db");
 const queue = require("../utils/jobQueue");
 const backup = require("../utils/backup");
 const rollback = require("../utils/rollback");
 const { deliveryBreaker } = require("../utils/delivery");
+const { getRateLimitHealth } = require("../utils/rateLimitStore");
+const { getLoginLockHealth } = require("../utils/loginLock");
+const { resolveWorkerCount } = require("../utils/loadBalancer");
 
 const router = express.Router();
 
@@ -15,7 +19,11 @@ router.get("/ops/infrastructure", requireAuth, requireRoles("SUPER_ADMIN"), asyn
   try {
     res.json({
       ok: true,
+      process: { pid: process.pid, uptimeSeconds: Math.round(process.uptime()), nodeVersion: process.version },
       cache: cache.stats(),
+      dbPool: getPoolStats(),
+      rateLimits: getRateLimitHealth(),
+      loginLock: getLoginLockHealth(),
       queue: await queue.getQueueStats(),
       circuitBreakers: { passwordResetDelivery: deliveryBreaker.getState() },
       backups: (await backup.listBackups(5)).map((b) => ({
@@ -24,7 +32,7 @@ router.get("/ops/infrastructure", requireAuth, requireRoles("SUPER_ADMIN"), asyn
       })),
       config: {
         apiTimeoutMs: Number(process.env.API_TIMEOUT_MS || 30000),
-        clusterWorkers: Number(process.env.CLUSTER_WORKERS || 1),
+        clusterWorkers: resolveWorkerCount(process.env.CLUSTER_WORKERS || 1),
         autoRollbackEnabled: process.env.AUTO_ROLLBACK === "true",
         redisConfigured: Boolean(process.env.REDIS_URL),
         jobWorkerEnabled: process.env.JOB_WORKER_ENABLED !== "false"

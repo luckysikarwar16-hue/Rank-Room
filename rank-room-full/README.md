@@ -3,6 +3,7 @@
 Multi-institute coaching portal: roles for Super Admin, Institute Owner, Teacher, Parent and Student. It covers batches and rosters, attendance, tests and marks, an automatic Rank Room leaderboard, notices, UPI fee collection with owner verification, enquiries, and account recovery. The frontend is plain HTML/CSS/JS and is served by the same Express server as the API.
 
 **Project report & feature guide (with screenshots):** [docs/PROJECT-REPORT.md](docs/PROJECT-REPORT.md) · [PDF version](docs/RankRoom-Project-Report.pdf) — written for both customers and teammates.
+**Operations guides:** [Scaling & resilience](docs/SCALING.md) (rate limiting, load balancing, auto scaling, Redis cache, connection pooling, message queue, circuit breaker, load testing) · [Free hosting on Railway](docs/FREE-HOSTING.md).
 
 ## 1. Requirements
 
@@ -93,9 +94,9 @@ Otherwise, the frontend sends API calls to the same origin that served the page,
 - **Sessions**: random 256-bit tokens stored only as SHA-256 hashes in `sessions`, sent in the `x-session-token` header (never in a URL). Sessions expire after 12 hours, are capped at 10 per user, and are revoked on logout, password change/reset, membership revoke and user block. Switching workspace rotates the token. Logout is broadcast to other tabs (`BroadcastChannel` + `storage` event).
 - **Authorization**: role checks plus tenant scoping on every route. Teachers can only write to batches assigned to them; students and parents only see their own (or linked children's) results and fees; fees and rosters resolve through institute-scoped SQL. Cross-tenant IDs return 403/404. Parent fee submission never marks a fee paid - see below.
 - **Input handling**: `cleanText` strips control characters and bounds lengths; it is **not** output encoding. All dynamic HTML in the frontend goes through `escapeHtml()` at the interpolation point; numbers are escaped too. Numeric fields accept only finite numbers or canonical decimal strings (no arrays, hex or scientific notation). Money is validated to 2 decimals and bounded. Errors never expose stack traces in production.
-- **Rate limits and backoff**: per-IP limiters on `/api` (global), login (failed attempts only), password reset and enquiries; login also has a per-username failure backoff with a 15-minute temporary lock after repeated failures. Proxy trust is controlled by `TRUST_PROXY` (set it to the real hop count behind Nginx/Caddy so IP limits see client IPs). The limiter store is in-memory; use a shared Redis store when running more than one API process.
+- **Rate limits and backoff**: per-IP limiters on `/api` (global), login (failed attempts only), password reset and enquiries; login also has a per-username failure counter with a 15-minute temporary lock after 8 failures. Proxy trust is controlled by `TRUST_PROXY` (set it to the real hop count behind Nginx/Caddy so IP limits see client IPs). When `REDIS_URL` is set, rate-limit counters and the login lock live in Redis and are shared by every cluster worker/replica (atomic Lua increment); each Redis call is guarded by a circuit breaker and falls back to per-process memory if Redis is unreachable. Without `REDIS_URL`, an in-process store is used.
 - **Cross-site protection**: strict CORS allow-list for cross-origin calls, and state-changing requests carrying an `Origin`/`Referer` are rejected unless same-host or explicitly allow-listed (`B8`). Tokens are not sent as cookies, so cookie CSRF does not apply.
-- **Headers**: Helmet defaults plus explicit CSP, `frame-ancestors 'none'`, `object-src 'none'`, `X-Content-Type-Options`, `Referrer-Policy`, HSTS in production. `Cache-Control: no-store` on all `/api` responses; HTML is served `no-cache`, static assets with `max-age=3600` and a `?v=2` cache-busting query.
+- **Headers**: Helmet defaults plus explicit CSP, `frame-ancestors 'none'`, `object-src 'none'`, `X-Content-Type-Options`, `Referrer-Policy`, HSTS in production. `Cache-Control: no-store` on all `/api` responses; HTML is served `no-cache`, static assets with `max-age=3600` and a versioned `?v=` cache-busting query.
 - **Audit logs**: security-relevant actions (institute creation, member create/revoke/reactivate/password reset, parent link/unlink, batch teacher assignment, roster changes, settings, fee lifecycle, test/result/notice changes, enquiry status) are written to `audit_logs` without blocking the main action if the log insert fails.
 
 ## 5. Fees (UPI flow)
@@ -110,7 +111,28 @@ Fee statuses: `PENDING`, `PENDING_VERIFICATION`, `PAID`, `REJECTED`, `PARTIAL`, 
 
 There is no live payment-gateway/PSP webhook integration in this codebase; verification is performed by the institute owner. If a gateway is added later, it should call the same verified-transition logic server-side.
 
-## 6. Tests, checks and project layout
+## 6. Scaling and resilience
+
+Production features beyond the request handlers, all configurable through `backend/.env.example`
+and detailed with measured results in [docs/SCALING.md](docs/SCALING.md):
+
+| Feature | Where | Notes |
+| --- | --- | --- |
+| **Rate limiting** | `server.js`, `utils/rateLimitStore.js` | Per-IP limiters for all `/api` traffic, failed logins, forgot/reset password and enquiries; per-username login lock (`utils/loginLock.js`). Shared Redis store when `REDIS_URL` is set, with circuit-breaker memory fallback. |
+| **Load balancer** | `utils/loadBalancer.js`, `cluster.js`, `Dockerfile`, `deploy/nginx.conf`, `deploy/pm2.config.cjs` | Node cluster entrypoint (`CLUSTER_WORKERS=2` or `auto`) round-robins connections across workers, restarts crashed workers with a crash-loop throttle and forwards graceful shutdown. Nginx/PM2 configs cover multi-host/VM setups. Live: 2 workers in one container. |
+| **Auto scaling** | `utils/loadBalancer.js`, `/api/health`, `/api/ready` | `CLUSTER_WORKERS=auto` sizes workers to CPU (cap 8); workers are stateless (sessions/jobs in MySQL, limits/cache in Redis), so replicas need no sticky sessions. Railway Free runs a single replica - platform autoscaling needs a paid plan or self-hosting. |
+| **Redis cache** | `utils/cache.js`, `middleware/cache.js` | Zero-dependency RESP client to Redis (Railway `Redis` service) with in-memory LRU fallback; caches admin overview (15s) and ranks listing (20s), invalidates on mutations. |
+| **Connection pooling** | `db.js` | mysql2 pool, defaults 10 connections / 100 queued / 10s connect; tune with `DB_CONNECTION_LIMIT`, `DB_QUEUE_LIMIT`, `DB_CONNECT_TIMEOUT_MS`, `DB_WAIT_FOR_CONNECTIONS`, `DB_KEEP_ALIVE` (plus opt-in `DB_MAX_IDLE` / `DB_IDLE_TIMEOUT_MS`). Live pool stats are in the ops endpoint. |
+| **Message queue** | `utils/jobQueue.js`, `database/04_background_jobs.sql` | Durable MySQL `background_jobs` queue with `FOR UPDATE SKIP LOCKED` claims, exponential retry backoff and a polling worker. Disabled on the Free deployment (`JOB_WORKER_ENABLED=false`) so the service can sleep; jobs wait in MySQL until a worker is enabled. |
+| **Circuit breaker** | `utils/circuitBreaker.js`, `utils/delivery.js` | `CLOSED -> OPEN -> HALF_OPEN -> CLOSED` guard around Redis (rate limits, login lock) and the password-reset delivery webhook; state is exposed in ops. |
+| **Load testing** | `loadtest/load-test.mjs`, `loadtest/k6-load-test.js` | Read-only GET load tests (Node, zero dependencies, and k6) with smoke/baseline/stress profiles, RPS caps and JSON reports. `npm run loadtest:smoke` in `backend/`. Measured local cluster: ~39 RPS at 0 failures, p95 6.5 ms. |
+
+Super Admin visibility: `GET /api/ops/infrastructure` returns process/worker PID, cache backend
+and stats, DB pool counters, per-limiter Redis stats and breaker states, login-lock health,
+queue counts, backup list and feature flags. Railway Free deployment specifics (Redis service,
+`CLUSTER_WORKERS=2`, free-plan limits) are in [docs/FREE-HOSTING.md](docs/FREE-HOSTING.md).
+
+## 7. Tests, checks and project layout
 
 ```bash
 cd backend
@@ -128,18 +150,37 @@ CI (`.github/workflows/ci.yml`) runs both on Node 20 for pushes and pull request
 
 ```
 backend/
+  scripts/check-syntax.cjs  walks src/**.js and runs `node --check` (npm run check)
   src/
-    server.js              Express app: security headers, CORS, Origin check, limiters, static SPA, errors
-    db.js                  mysql2 pool (UTC, dateStrings, limits, graceful close)
+    server.js              Express app: security headers, CORS, Origin check, limiters, static SPA, errors, graceful shutdown
+    cluster.js             cluster entrypoint for the Dockerfile / `npm run start:cluster`
+    db.js                  mysql2 pool (UTC, dateStrings, env-tunable limits, pool stats, graceful close)
     middleware/auth.js     session lookup (hashed token), tenant/role checks, forced-password guard
-    routes/auth.routes.js  login, me, switch-workspace, logout(-all), change/forgot/reset password
-    routes/core.routes.js  institutes, members, links, batches, rosters, settings, fees, tests, ranks, notices, enquiries
-    utils/                 security helpers, ranking computation, UPI URI builder
-  test/utils.test.js       unit tests for the pure helpers
+    middleware/cache.js    response cache key builder, withCache, mutation invalidation
+    routes/auth.routes.js  login (Redis-backed lock + limiter), me, switch-workspace, logout(-all), change/forgot/reset password
+    routes/core.routes.js  institutes, members, links, batches, rosters, attendance, settings, fees, tests, ranks, notices, enquiries
+    routes/ops.routes.js   Super Admin infrastructure, queue, backup and rollback endpoints
+    utils/                 security, ranking, UPI, cache (Redis RESP), redis, rateLimitStore, loginLock, loadBalancer,
+                           circuitBreaker, delivery, jobQueue, timeout, idempotency, rollback, backup
+  test/utils.test.js       unit tests for pure helpers
+  test/production.test.js  breaker, cache, limiter store, login lock, pool, cluster, queue and idempotency tests
+  test/attendance.test.js  attendance normalisation and summary tests
 database/
   01_schema.sql            fresh-install schema (indexes, composite FKs, functional unique key on tests, audit_logs, password_resets)
   02_seed.sql              demo data (unique salts per demo user, consistent enrollments/percentiles)
   03_migrate_existing.sql  one-shot migration for pre-audit databases
+  04_background_jobs.sql   queue table repair
+  06_attendance.sql        attendance tables migration
+deploy/
+  nginx.conf               reverse proxy / upstream load-balancing example
+  pm2.config.cjs           PM2 cluster config for VM deployments
+docs/
+  PROJECT-REPORT.md        full project report (+ PDF and screenshots/)
+  SCALING.md               rate limiting, load balancing, auto scaling, Redis, pooling, queue, breaker, load test results
+  FREE-HOSTING.md          Railway Free deployment guide and live environment
+loadtest/
+  load-test.mjs            zero-dependency read-only GET load test (profiles, RPS cap, JSON reports)
+  k6-load-test.js          k6 scenario with thresholds
 frontend/
   index.html               landing + login + forgot/reset password
   dashboards/*.html        thin shells for the five role dashboards
@@ -151,19 +192,20 @@ frontend/
   style.css
 ```
 
-## 7. Deployment checklist (ops)
+## 8. Deployment checklist (ops)
 
 These items cannot be completed by code alone and must be handled for a real deployment:
 
 - **Remove and rotate secrets**: delete `backend/.env` from any archive or repository (only `.env.example` is tracked); rotate the MySQL root password used during development; create a least-privilege database user (SELECT/INSERT/UPDATE/DELETE on `rank_room.*` only) for the app.
 - **HTTPS reverse proxy** (Nginx/Caddy) in front of Express, with `TRUST_PROXY` set to the number of proxy hops. Update the placeholder `og:url`/`og:image`/`twitter:image` meta tags in `frontend/index.html` to your real domain and add `og-preview.png`.
 - **Password reset delivery**: point `PASSWORD_RESET_DELIVERY_URL` to a real mail/SMS relay and set `PASSWORD_RESET_DELIVERY_SECRET`; leave `EXPOSE_RESET_TOKEN=false` in production.
-- **Shared rate-limit store**: replace the in-memory limiter store (and the in-memory per-username login lock) with Redis if you run more than one API process.
-- **Database migration & backups**: run `database/03_migrate_existing.sql` once against a backup of an existing database, then test login, marks and fees. Schedule backups.
+- **Shared Redis for multiple processes**: set `REDIS_URL` (the live Railway setup uses a `Redis` service and `REDIS_URL=${{Redis.REDIS_URL}}`) so rate-limit counters, the per-username login lock and the response cache are shared across cluster workers/replicas. Without it each process falls back to its own memory store. Verify with `/api/ops/infrastructure` (`cache.backend: "redis"`, limiter `redisHits > 0`, `redisErrors: 0`).
+- **Workers and replicas**: `CLUSTER_WORKERS=2` (or `auto`) enables the in-container load balancer. Use `deploy/nginx.conf` / `deploy/pm2.config.cjs` for multi-host setups and size `DB_CONNECTION_LIMIT x workers x replicas` to stay under MySQL `max_connections`.
+- **Database migration & backups**: run `database/03_migrate_existing.sql` once against a backup of an existing database, then test login, marks and fees. Schedule backups. On Railway Free the job worker and backup scheduler are off (`JOB_WORKER_ENABLED=false`, `BACKUP_SCHEDULER_ENABLED=false`) so the service can sleep; see `docs/FREE-HOSTING.md`.
 - **Demo data**: remove the demo users/institutes from production or change their passwords; do not load `02_seed.sql` into production.
 - **Offline/LAN icons**: Font Awesome and Google Fonts are loaded from CDNs with SRI; self-host them if the deployment must work fully offline.
 - **Enquiries**: owner inbox supports NEW/HANDLED with a 180-day purge of handled enquiries; configure a CAPTCHA (e.g. Turnstile) on any public contact form pointed at `POST /api/enquiries`.
 
-## 8. License
+## 9. License
 
 MIT - see `LICENSE`. Third-party notices for Font Awesome and qrcode-generator are included there.
