@@ -16,8 +16,9 @@ what is switched on for the live Railway Free deployment, and how to verify each
 | 8 | Load testing | `loadtest/load-test.mjs` (zero-dep Node, read-only) and `loadtest/k6-load-test.js` (k6) + measured results below | **Runnable** - live smoke run completed with 0 failures |
 
 Unit tests (`backend/test/production.test.js`) cover the limiter store fallback and breaker,
-the login lock fallback, RESP `AUTH` handling, pool option parsing, cluster worker sizing and
-queue backoff. Run `npm run check && npm test` in `backend/` (26 tests, no database needed).
+the login lock fallback, RESP `AUTH` handling, pool option parsing, cluster worker sizing,
+queue backoff and idempotency fail-open behaviour. Run `npm run check && npm test` in
+`backend/` (27 tests, no database needed).
 
 ## Request path (live topology)
 
@@ -280,6 +281,11 @@ for all of the above:
   wakes may take a moment.
 - The job worker and automatic backup scheduler stay off on Free; see `docs/FREE-HOSTING.md`
   and the backup notes in the project report.
+- The MySQL pool (10 connections, queue limit 100) sheds excess load with `503 Server is busy`
+  and `Retry-After: 1`. The `Idempotency-Key` middleware fails open (logs and continues) if the
+  pool rejects a connection, and stray rejected promises are logged instead of terminating the
+  worker. A crash probe (`qa/crash-probe.cjs`) verifies 400-request bursts no longer kill the
+  process.
 
 ## Runbook
 

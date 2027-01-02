@@ -26,7 +26,7 @@ The product was built for small and rural coaching centres as well as growing mu
 | Responsive design | Phone, tablet, laptop and desktop layouts verified with zero horizontal overflow |
 | Scaling & resilience | Shared Redis rate limits and login lock, 2-worker cluster load balancing, Redis response cache, tuned MySQL connection pool, MySQL job queue, circuit breakers and load-test tooling — see [SCALING.md](SCALING.md) |
 | Security probe | **22 checks OK, 0 to review** |
-| Automated tests | Unit tests **26/26 pass**, syntax checks pass, QA suites **656 passed** (5 known pre-existing failures) |
+| Automated tests | Unit tests **27/27 pass**, syntax checks pass, QA suites **656 passed** (5 known pre-existing failures) |
 
 ---
 
@@ -305,7 +305,7 @@ rank-room-full/
       utils/loginLock.js       Shared per-username + client-IP login failure counter and lock
       utils/loadBalancer.js    Node cluster primary, worker restart and graceful shutdown
       utils/circuitBreaker.js, delivery.js, jobQueue.js, timeout.js, idempotency.js, rollback.js, backup.js
-    test/                      node:test unit tests (26 tests, no database needed)
+    test/                      node:test unit tests (27 tests, no database needed)
   database/
     01_schema.sql              Fresh-install schema (18 tables, composite FKs, audit logs, attendance)
     02_seed.sql                Demo data
@@ -405,6 +405,8 @@ A safe probe against the live site (`qa/security-probe.cjs`) reported **22 OK, 0
 
 **Post-fix verification:** after the security hardening pass, a local 45-check probe (`qa/security-fixes.cjs`) passed **45 / 45**: owner-reset cross-tenant/super-admin restrictions, reset-token invalidation, UPI reference replay blocking (same fee, rejected claim and cross-fee), per-username + client-IP lockout isolation, production `devToken` suppression, forgot-password timing floor, and teacher batch/roster scoping.
 
+**Crash-resistance pass:** a malformed-input and concurrency probe (`qa/crash-probe.cjs`) then tested malformed JSON/HTTP, deep nesting, prototype pollution, gzip bombs, path/query decoding, type-confused bodies and pool pressure. It found one crash vector: a burst of requests carrying `Idempotency-Key` could exceed the MySQL pool queue limit (`POOL_ENQUEUELIMIT`), and the rejected `pool.getConnection()` inside the idempotency middleware's un-awaited async block terminated the process as an unhandled rejection. That is fixed: the middleware now wraps every pool call, fails open with a logged error, pool-saturation errors return a clean `503` + `Retry-After`, and the server registers a last-resort `unhandledRejection` logger. After the fix, 180- and 400-request same-key bursts, 300 concurrent logins and 200 concurrent workspace reads all left the server healthy (excess load is shed as `503` instead of crashing).
+
 **Important for production:** the seed in `database/02_seed.sql` uses a documented evaluation password and is **only** for local installs — do not load it into production. The live demo's account passwords were rotated after the security review and are kept outside this repository. For a real institute deployment, remove or rotate all demo accounts, replace the demo UPI ID, use a least-privilege database user, configure a password-reset delivery relay, and enable HTTPS/HSTS (already provided by Railway). See `README.md` §8 (deployment checklist) and `docs/FREE-HOSTING.md`.
 
 ---
@@ -414,7 +416,7 @@ A safe probe against the live site (`qa/security-probe.cjs`) reported **22 OK, 0
 | Check | Result |
 | --- | --- |
 | Backend syntax (`npm run check`) | Pass (exit code 0) |
-| Unit tests (`npm test`, Node test runner) | **26 / 26 pass** — security, ranking, UPI, attendance, circuit breaker, cache/RESP auth, limiter store fallback, login lock, DB pool options, cluster worker sizing, queue backoff and idempotency helpers |
+| Unit tests (`npm test`, Node test runner) | **27 / 27 pass** — security, ranking, UPI, attendance, circuit breaker, cache/RESP auth, limiter store fallback, login lock, DB pool options, cluster worker sizing, queue backoff and idempotency helpers (including fail-open on pool rejection) |
 | Attendance QA suite (`qa/10-attendance.cjs`) | **29 / 29 pass** |
 | Full QA regression (suites 01–10) | **656 pass, 5 known pre-existing failures** (artifact expectations in suites 01–03, unchanged from baseline) |
 | Security probe (live) | **22 OK, 0 review** |
