@@ -443,13 +443,17 @@ router.get("/workspace/data", requireAuth, async (req, res, next) => {
          ORDER BY t.test_date DESC, t.created_at DESC`,
         [instituteId, tm.id]
       );
+      // Teachers only receive students from batches assigned to them (not the whole institute).
       const [studentDirectory] = await pool.query(
-        `SELECT m.id AS membership_id, u.username, u.full_name
-         FROM memberships m
+        `SELECT DISTINCT m.id AS membership_id, u.username, u.full_name
+         FROM batch_students bs
+         INNER JOIN batches b ON b.id = bs.batch_id AND b.institute_id = bs.institute_id
+         INNER JOIN memberships m ON m.id = bs.student_membership_id AND m.institute_id = bs.institute_id
          INNER JOIN users u ON u.id = m.user_id
-         WHERE m.institute_id = ? AND m.role = 'STUDENT' AND m.status = 'ACTIVE' AND u.status = 'ACTIVE'
+         WHERE bs.institute_id = ? AND b.teacher_membership_id = ?
+           AND m.role = 'STUDENT' AND m.status = 'ACTIVE' AND u.status = 'ACTIVE'
          ORDER BY u.full_name ASC`,
-        [instituteId]
+        [instituteId, tm.id]
       );
       const batchRoster = students.map((s) => ({
         batch_id: s.batch_id,
@@ -732,12 +736,22 @@ router.post("/users/:userId/reset-password", requireAuth, async (req, res, next)
       const scope = await resolveScopedInstitute(req);
       if (!scope.instituteId) return res.status(scope.errorStatus).json({ error: scope.errorMessage });
       instituteId = scope.instituteId;
-      const [[target]] = await pool.query(
-        `SELECT m.role FROM memberships m WHERE m.institute_id = ? AND m.user_id = ? LIMIT 1`,
-        [instituteId, targetUserId]
+      const [[targetUser]] = await pool.query(`SELECT id, is_super_admin FROM users WHERE id = ? LIMIT 1`, [targetUserId]);
+      if (!targetUser) return notFound(res, "User not found");
+      if (targetUser.is_super_admin) return forbidden(res, "Super admin passwords can only be changed by the account owner");
+      const [targetMemberships] = await pool.query(
+        `SELECT institute_id, role FROM memberships WHERE user_id = ?`,
+        [targetUserId]
       );
-      if (!target) return notFound(res, "Member not found in this institute");
-      if (target.role === "OWNER") return forbidden(res, "Use Change Password to update your own password");
+      const inInstitute = targetMemberships.filter((m) => m.institute_id === instituteId);
+      if (!inInstitute.length) return notFound(res, "Member not found in this institute");
+      if (inInstitute.some((m) => m.role === "OWNER")) return forbidden(res, "Use Change Password to update your own password");
+      // Do not let an owner reset an account that also belongs to another workspace/institute:
+      // the temporary password could otherwise be used to switch into that account's other
+      // role (for example OWNER of a different institute).
+      if (targetMemberships.some((m) => m.institute_id !== instituteId)) {
+        return forbidden(res, "This account also belongs to another workspace; ask a platform administrator to reset it");
+      }
     } else {
       return forbidden(res, "Insufficient permissions");
     }
@@ -752,6 +766,8 @@ router.post("/users/:userId/reset-password", requireAuth, async (req, res, next)
       );
       if (!result || result.affectedRows === 0) { const e = new Error("User not found"); e.status = 404; throw e; }
       await conn.query(`DELETE FROM sessions WHERE user_id = ?`, [targetUserId]);
+      // Invalidate any outstanding self-service reset tokens for this user.
+      await conn.query(`UPDATE password_resets SET used_at = NOW() WHERE user_id = ? AND used_at IS NULL`, [targetUserId]);
       await writeAudit(conn, {
         instituteId,
         actorUserId: req.session.userId,
@@ -965,8 +981,10 @@ router.patch("/batches/:batchId/assign-teacher", requireAuth, requireRoles("OWNE
   }
 });
 
-// POST /api/batches/:batchId/students (OWNER / TEACHER / SUPER_ADMIN) - add student to batch roster (H4)
-router.post("/batches/:batchId/students", requireAuth, requireRoles("OWNER", "TEACHER", "SUPER_ADMIN"), async (req, res, next) => {
+// POST /api/batches/:batchId/students (OWNER / SUPER_ADMIN) - add student to batch roster (H4)
+// Roster changes are owner-only so a teacher cannot pull arbitrary institute students into
+// their batch and publish marks for them.
+router.post("/batches/:batchId/students", requireAuth, requireRoles("OWNER", "SUPER_ADMIN"), async (req, res, next) => {
   try {
     const scope = await resolveScopedInstitute(req);
     if (!scope.instituteId) return res.status(scope.errorStatus).json({ error: scope.errorMessage });
@@ -1004,14 +1022,24 @@ router.post("/batches/:batchId/students", requireAuth, requireRoles("OWNER", "TE
       if (err && err.code === "ER_DUP_ENTRY") alreadyAssigned = true;
       else throw err;
     }
+    if (!alreadyAssigned) {
+      await writeAudit(pool, {
+        instituteId,
+        actorUserId: req.session.userId,
+        action: "BATCH_ROSTER_ADD",
+        entityType: "batch",
+        entityId: batch.id,
+        details: { studentMembershipId: student.id }
+      });
+    }
     return res.status(alreadyAssigned ? 200 : 201).json({ ok: true, batchId: batch.id, studentMembershipId: student.id, alreadyAssigned });
   } catch (err) {
     return next(err);
   }
 });
 
-// DELETE /api/batches/:batchId/students/:studentMembershipId (OWNER / TEACHER / SUPER_ADMIN) - remove from roster (H4)
-router.delete("/batches/:batchId/students/:studentMembershipId", requireAuth, requireRoles("OWNER", "TEACHER", "SUPER_ADMIN"), async (req, res, next) => {
+// DELETE /api/batches/:batchId/students/:studentMembershipId (OWNER / SUPER_ADMIN) - remove from roster (H4)
+router.delete("/batches/:batchId/students/:studentMembershipId", requireAuth, requireRoles("OWNER", "SUPER_ADMIN"), async (req, res, next) => {
   try {
     const scope = await resolveScopedInstitute(req);
     if (!scope.instituteId) return res.status(scope.errorStatus).json({ error: scope.errorMessage });
@@ -1029,6 +1057,16 @@ router.delete("/batches/:batchId/students/:studentMembershipId", requireAuth, re
       [instituteId, batchId, studentMembershipId]
     );
     const removed = Boolean(result && result.affectedRows > 0);
+    if (removed) {
+      await writeAudit(pool, {
+        instituteId,
+        actorUserId: req.session.userId,
+        action: "BATCH_ROSTER_REMOVE",
+        entityType: "batch",
+        entityId: batchId,
+        details: { studentMembershipId }
+      });
+    }
     return res.json({ ok: true, removed });
   } catch (err) {
     return next(err);
@@ -1366,9 +1404,22 @@ router.post("/fees/pay-upi", requireAuth, requireRoles("PARENT", "OWNER", "SUPER
       if (!link) return forbidden(res, "Forbidden: fee does not belong to linked child");
     }
 
-    const [[dup]] = await pool.query(`SELECT id FROM fees WHERE upi_ref = ? AND id <> ? LIMIT 1`, [upiRef, feeId]);
-    if (dup) {
-      return res.status(409).json({ error: "This UPI reference was already used for another fee. Please verify the reference." });
+    // Check across ALL fees including this one: after a PARTIAL verification the fee keeps
+    // its upi_ref, so resubmitting the same UTR on the same fee must conflict (anti-replay).
+    const [[dup]] = await pool.query(`SELECT id FROM fees WHERE upi_ref = ? LIMIT 1`, [upiRef]);
+    // Also check submitted/rejected/recorded history in audit_logs: a rejected claim clears
+    // fees.upi_ref and a later claim overwrites it, so the history is what keeps an already
+    // used UTR permanently burned.
+    const [[priorClaim]] = await pool.query(
+      `SELECT id FROM audit_logs
+       WHERE action IN ('FEE_UPI_CLAIM_SUBMIT', 'FEE_PAYMENT_RECORD')
+         AND (UPPER(JSON_UNQUOTE(JSON_EXTRACT(details, '$.upiRef'))) = UPPER(?)
+           OR UPPER(JSON_UNQUOTE(JSON_EXTRACT(details, '$.reference'))) = UPPER(?))
+       LIMIT 1`,
+      [upiRef, upiRef]
+    );
+    if (dup || priorClaim) {
+      return res.status(409).json({ error: "This UPI reference has already been used. Please verify the reference." });
     }
 
     const [updateResult] = await pool.query(
@@ -1543,7 +1594,15 @@ router.post("/fees/:feeId/record-payment", requireAuth, requireRoles("OWNER", "S
         // A UPI/cash reference may not be reused at all, including on the same fee
         // (each recorded payment must have a distinct reference for audit integrity).
         const [[dup]] = await conn.query(`SELECT id FROM fees WHERE upi_ref = ? LIMIT 1`, [referenceRaw]);
-        if (dup) { const e = new Error("This payment reference was already used."); e.status = 409; throw e; }
+        const [[priorClaim]] = await conn.query(
+          `SELECT id FROM audit_logs
+           WHERE action IN ('FEE_UPI_CLAIM_SUBMIT', 'FEE_PAYMENT_RECORD')
+             AND (UPPER(JSON_UNQUOTE(JSON_EXTRACT(details, '$.upiRef'))) = UPPER(?)
+               OR UPPER(JSON_UNQUOTE(JSON_EXTRACT(details, '$.reference'))) = UPPER(?))
+           LIMIT 1`,
+          [referenceRaw, referenceRaw]
+        );
+        if (dup || priorClaim) { const e = new Error("This payment reference was already used."); e.status = 409; throw e; }
       }
       const newPaid = round2(paid + amountParsed.value);
       const newStatus = round2(newPaid + waived) >= due ? "PAID" : "PARTIAL";
