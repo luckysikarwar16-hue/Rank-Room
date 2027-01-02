@@ -677,7 +677,7 @@ function bindOwnerEvents() {
     }
     if (action === "fee-qr") {
       const f = (wsData.fees || []).find(x => x.id === btn.dataset.feeId);
-      if (f && f.upi_uri) {
+      if (f && isSafeUpiUri(f.upi_uri)) {
         openUpiDialog({ uri: f.upi_uri, vpa: f.institute_upi_vpa, ref: f.payment_ref, amount: f.outstanding, note: `Fee ${f.title}` });
       }
       return;

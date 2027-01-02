@@ -46,7 +46,7 @@ function renderPayPanel() {
   const f = getActivePayFee();
   if (!f) return "";
   const vpa = wsData.institute?.upi_vpa || f.institute_upi_vpa || "";
-  const canUseUri = Boolean(f.upi_uri && vpa);
+  const canUseUri = Boolean(isSafeUpiUri(f.upi_uri) && vpa);
   return `
     <section class="form-card pay-panel" aria-labelledby="payPanelTitle">
       <h3 id="payPanelTitle">Submit UPI Payment</h3>
@@ -275,7 +275,7 @@ function bindParentEvents(container) {
         renderTab();
       } else if (action === "open-upi") {
         const f = (wsData.fees || []).find(x => x.id === btn.dataset.feeId);
-        if (f && f.upi_uri) {
+        if (f && isSafeUpiUri(f.upi_uri)) {
           openUpiDialog({
             uri: f.upi_uri,
             vpa: wsData.institute?.upi_vpa || f.institute_upi_vpa,

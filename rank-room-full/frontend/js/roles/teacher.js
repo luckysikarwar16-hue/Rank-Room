@@ -71,30 +71,21 @@ function studentOptionsForTest(testId, selected) {
 function renderBatchCards() {
   const batches = wsData.batches || [];
   if (!batches.length) return `<div class="table-panel"><div class="table-heading"><h3>My Batches</h3></div><p class="empty-note">No batches yet. Create your first batch above.</p></div>`;
-  const directory = wsData.studentDirectory || [];
   return batches.map(b => {
     const roster = (wsData.batchRoster || []).filter(r => r.batch_id === b.id);
     const rows = roster.map(r => `
       <tr>
         <td>${escapeHtml(r.full_name || r.username)}</td>
         <td>${escapeHtml(r.username)}</td>
-        <td><button type="button" class="small-btn danger js-remove-roster" data-batch-id="${escapeHtml(b.id)}" data-membership-id="${escapeHtml(r.student_membership_id)}" data-name="${escapeHtml(r.full_name || r.username)}">Remove</button></td>
-      </tr>`).join("") || `<tr><td colspan="3">No students in this batch yet.</td></tr>`;
-    const options = directory.length
-      ? `<option value="">Select student...</option>` + directory.map(s => `<option value="${escapeHtml(s.username)}">${escapeHtml(s.full_name || s.username)} (${escapeHtml(s.username)})</option>`).join("")
-      : `<option value="">No students in institute</option>`;
+      </tr>`).join("") || `<tr><td colspan="2">No students in this batch yet.</td></tr>`;
     return `
       <div class="table-panel batch-card">
         <div class="table-heading">
           <h3>${escapeHtml(b.name)} <span class="badge">${escapeHtml(b.subject)}</span></h3>
           <span class="cell-note">${escapeHtml(b.schedule_text || "Schedule not set")} &middot; ${roster.length} student(s)</span>
         </div>
-        <div class="table-scroll"><table><thead><tr><th>Student</th><th>Username</th><th>Action</th></tr></thead><tbody>${rows}</tbody></table></div>
-        <form class="inline-form js-add-roster" data-batch-id="${escapeHtml(b.id)}" autocomplete="off">
-          <label class="sr-only" for="add-${escapeHtml(b.id)}">Add student to ${escapeHtml(b.name)}</label>
-          <select id="add-${escapeHtml(b.id)}" name="studentUsername" ${directory.length ? "" : "disabled"}>${options}</select>
-          <button type="submit" class="secondary-btn" ${directory.length ? "" : "disabled"}>Add to Batch</button>
-        </form>
+        <div class="table-scroll"><table><thead><tr><th>Student</th><th>Username</th></tr></thead><tbody>${rows}</tbody></table></div>
+        <p class="helper-text" style="padding:0 16px 12px;">Roster is managed by the institute owner. Contact the owner to add or remove students from this batch.</p>
       </div>`;
   }).join("");
 }
@@ -233,7 +224,7 @@ function renderAttendanceTab(container) {
     ? batches.map(b => `<option value="${escapeHtml(b.id)}" ${b.id === attState.batchId ? "selected" : ""}>${escapeHtml(b.name)} — ${escapeHtml(b.subject)}</option>`).join("")
     : `<option value="">No batches assigned yet</option>`;
   container.innerHTML = `
-    <form class="form-card" id="attControls" autocomplete="off" onsubmit="return false;">
+    <form class="form-card" id="attControls" autocomplete="off">
       <h3>Mark Attendance</h3>
       <div class="form-grid">
         <div class="form-group">
@@ -262,6 +253,8 @@ function renderAttendanceTab(container) {
         <button type="button" class="primary-btn" id="attSaveBtn" ${batches.length ? "" : "disabled"}>Save Attendance</button>
       </div>
     </div>`;
+  const attControls = document.getElementById("attControls");
+  if (attControls) attControls.addEventListener("submit", (e) => e.preventDefault());
   const batchSel = document.getElementById("attBatch");
   const dateInput = document.getElementById("attDate");
   if (batchSel) batchSel.addEventListener("change", () => {
@@ -328,35 +321,6 @@ function renderTab() {
         await refreshCurrentView();
       } catch (err) { showBanner("bannerBox", err.message, "err"); } finally { btn.disabled = false; }
     });
-    container.querySelectorAll(".js-add-roster").forEach(f => {
-      f.addEventListener("submit", async (e) => {
-        e.preventDefault();
-        const batchId = f.dataset.batchId;
-        const studentUsername = (new FormData(f).get("studentUsername") || "").toString();
-        if (!studentUsername) { showBanner("bannerBox", "Select a student first.", "err"); return; }
-        const btn = f.querySelector('button[type="submit"]');
-        btn.disabled = true;
-        try {
-          await apiFetch(`/batches/${encodeURIComponent(batchId)}/students`, {
-            method: "POST",
-            body: JSON.stringify({ studentUsername, instituteId: currentSession.activeInstituteId })
-          });
-          showBanner("bannerBox", "Student added to the batch roster.", "ok");
-          await refreshCurrentView();
-        } catch (err) { showBanner("bannerBox", err.message, "err"); } finally { btn.disabled = false; }
-      });
-    });
-    container.querySelectorAll(".js-remove-roster").forEach(btn => {
-      btn.addEventListener("click", async () => {
-        if (!window.confirm(`Remove ${btn.dataset.name} from this batch?`)) return;
-        btn.disabled = true;
-        try {
-          await apiFetch(`/batches/${encodeURIComponent(btn.dataset.batchId)}/students/${encodeURIComponent(btn.dataset.membershipId)}?instituteId=${encodeURIComponent(currentSession.activeInstituteId || "")}`, { method: "DELETE" });
-          showBanner("bannerBox", "Student removed from the batch roster.", "ok");
-          await refreshCurrentView();
-        } catch (err) { showBanner("bannerBox", err.message, "err"); } finally { btn.disabled = false; }
-      });
-    });
   } else if (activeTab === "marks") {
     const batchOptions = (wsData.batches || []).length
       ? (wsData.batches || []).map(b => `<option value="${escapeHtml(b.id)}">${escapeHtml(b.name)} - ${escapeHtml(b.subject)}</option>`).join("")
@@ -379,7 +343,7 @@ function renderTab() {
       : (wsData.rankRoom || []);
     const rankFilterOpts = `<option value="">All tests</option>` + tests.map(t => `
       <option value="${escapeHtml(t.id)}" ${String(t.id) === String(rankFilterTestId) ? "selected" : ""}>${escapeHtml(t.title)} - ${escapeHtml(formatDate(t.test_date))}</option>`).join("");
-    const rankRows = visibleRanks.map((r, idx) => `
+    let rankRows = visibleRanks.map((r, idx) => `
       <tr>
         <td>#${escapeHtml(r.rank_position ?? idx + 1)}${r.is_topper ? ' <span class="badge paid">Topper</span>' : ""}</td>
         <td><strong>${escapeHtml(r.full_name || r.username)}</strong></td>

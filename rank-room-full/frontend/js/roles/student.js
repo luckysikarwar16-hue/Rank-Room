@@ -137,7 +137,7 @@ function renderTab() {
     container.querySelectorAll(".js-upi-details").forEach(btn => {
       btn.addEventListener("click", () => {
         const f = fees.find(x => x.id === btn.dataset.feeId);
-        if (f && f.upi_uri) {
+        if (f && isSafeUpiUri(f.upi_uri)) {
           openUpiDialog({
             uri: f.upi_uri,
             vpa: wsData.institute?.upi_vpa || f.institute_upi_vpa,

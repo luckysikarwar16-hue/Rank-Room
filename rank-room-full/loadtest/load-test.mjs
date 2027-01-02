@@ -9,9 +9,9 @@ const DEFAULT_TARGET = 'https://rank-room-production.up.railway.app';
 const DEFAULT_PATHS = [
   { path: '/', weight: 4 },
   { path: '/style.css?v=4', weight: 2 },
-  { path: '/js/core.js?v=3', weight: 2 },
-  { path: '/js/auth.js?v=3', weight: 1 },
-  { path: '/js/landing.js?v=3', weight: 1 },
+  { path: '/js/core.js?v=4', weight: 2 },
+  { path: '/js/auth.js?v=4', weight: 1 },
+  { path: '/js/landing.js?v=4', weight: 1 },
   { path: '/favicon.svg', weight: 1 },
   { path: '/api/health', weight: 2 },
 ];

@@ -565,20 +565,28 @@ async function ensurePasswordCurrent(session) {
 }
 
 /* ---------------------------------------------------------------- UPI helpers (D2) */
+// Only allow real UPI intents in href/QR sinks (never javascript:, data: or relative URLs).
+function isSafeUpiUri(uri) {
+  return typeof uri === "string" && /^upi:\/\/[^\s]+$/i.test(uri.trim());
+}
+
 function renderQrSvg(text, cellSize = 4) {
   try {
     if (typeof window.qrcode !== "function") return "";
     const qr = window.qrcode(0, "M");
     qr.addData(String(text));
     qr.make();
-    return qr.createSvgTag({ cellSize, margin: 2, scalable: true });
+    // The vendor library measures margin in viewBox units, so a 4-module quiet zone
+    // (required for reliable scanning) is cellSize * 4, not a fixed 2.
+    return qr.createSvgTag({ cellSize, margin: cellSize * 4, scalable: true });
   } catch {
     return "";
   }
 }
 
 function openUpiDialog({ uri, vpa, ref, amount, note }) {
-  if (!uri) return;
+  if (!isSafeUpiUri(uri)) return;
+  const safeUri = uri.trim();
   let dlg = document.getElementById("upiDialog");
   if (!dlg) {
     dlg = document.createElement("dialog");
@@ -591,7 +599,7 @@ function openUpiDialog({ uri, vpa, ref, amount, note }) {
       <h3>Pay via UPI</h3>
       <button type="button" class="icon-btn" data-upi-close aria-label="Close">&times;</button>
     </div>
-    <div class="upi-qr">${renderQrSvg(uri, 5)}</div>
+    <div class="upi-qr">${renderQrSvg(safeUri, 5)}</div>
     <p class="upi-line">Scan the QR with any UPI app, or use the button below on a phone.</p>
     <dl class="upi-meta">
       <div><dt>UPI ID</dt><dd>${escapeHtml(vpa || "-")}</dd></div>
@@ -600,7 +608,7 @@ function openUpiDialog({ uri, vpa, ref, amount, note }) {
       ${note ? `<div><dt>Note</dt><dd>${escapeHtml(note)}</dd></div>` : ""}
     </dl>
     <div class="modal-actions">
-      <a class="primary-btn" href="${escapeHtml(uri)}">Open UPI App</a>
+      <a class="primary-btn" href="${escapeHtml(safeUri)}">Open UPI App</a>
       <button type="button" class="secondary-btn" data-upi-close>Close</button>
     </div>`;
   dlg.querySelectorAll("[data-upi-close]").forEach(b => b.addEventListener("click", () => dlg.close()));
