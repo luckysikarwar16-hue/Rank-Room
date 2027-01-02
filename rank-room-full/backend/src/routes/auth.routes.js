@@ -26,8 +26,10 @@ const MAX_SESSIONS_PER_USER = 10;
 const RESET_TOKEN_MINUTES = 30;
 const isProd = process.env.NODE_ENV === "production";
 
-// A7: per-username failure backoff with a temporary lock. Backed by Redis when REDIS_URL
-// is set (shared across API processes), with an in-process fallback in utils/loginLock.js.
+// A7: per-username + client-IP failure backoff with a temporary lock. Keying by IP as well
+// as username means one attacker IP cannot lock a known account out for everyone else.
+// Backed by Redis when REDIS_URL is set (shared across API processes), with an in-process
+// fallback in utils/loginLock.js.
 
 async function loadWorkspaces(user) {
   const [memberships] = await pool.query(
@@ -91,9 +93,11 @@ router.post("/login", async (req, res, next) => {
       return res.status(401).json({ error: "Invalid username or password", code: "INVALID_CREDENTIALS" });
     }
     const username = normalizeUsername(rawUsername);
+    const clientIp = req.ip || "";
 
-    // A7: temporary per-username lock after repeated failures (applies even if the IP changes).
-    const lockRemainingMs = await getLoginLockRemainingMs(username);
+    // A7: temporary lock for repeated failures from this IP + username. Other IPs can still
+    // sign in, so an attacker cannot lock a known account out globally.
+    const lockRemainingMs = await getLoginLockRemainingMs(username, clientIp);
     if (lockRemainingMs > 0) {
       await verifyPasswordDummy(password);
       res.set("Retry-After", String(Math.ceil(lockRemainingMs / 1000)));
@@ -114,19 +118,20 @@ router.post("/login", async (req, res, next) => {
     // A3: always run password verification work even when the user is missing.
     if (!users.length) {
       await verifyPasswordDummy(password);
-      await recordLoginFailure(username);
+      await recordLoginFailure(username, clientIp);
       return res.status(401).json({ error: "Invalid username or password", code: "INVALID_CREDENTIALS" });
     }
 
     const user = users[0];
     const ok = await verifyPassword(password, user.password_hash);
     if (!ok || user.status !== "ACTIVE") {
-      await verifyPasswordDummy(password);
-      await recordLoginFailure(username);
+      // verifyPassword above already performed the scrypt work. Running a second dummy
+      // verification here made existing usernames ~2x slower than unknown ones (timing oracle).
+      await recordLoginFailure(username, clientIp);
       return res.status(401).json({ error: "Invalid username or password", code: "INVALID_CREDENTIALS" });
     }
 
-    await clearLoginFailures(username);
+    await clearLoginFailures(username, clientIp);
     const workspaces = await loadWorkspaces(user);
     if (!workspaces.length) {
       return res.status(403).json({ error: "No active workspace assigned to this account", code: "NO_WORKSPACE" });
@@ -289,6 +294,8 @@ router.post("/change-password", requireAuth, async (req, res, next) => {
       `UPDATE users SET password_hash = ?, must_change_password = FALSE, password_changed_at = NOW() WHERE id = ?`,
       [nextHash, req.session.userId]
     );
+    // Any unused reset token issued before this password change must stop working.
+    await conn.query(`UPDATE password_resets SET used_at = NOW() WHERE user_id = ? AND used_at IS NULL`, [req.session.userId]);
     await conn.query(`DELETE FROM sessions WHERE user_id = ?`, [req.session.userId]);
     const token = await issueSession(conn, req.session.userId, req.session.activeInstituteId, req.session.activeRole);
     await conn.commit();
@@ -302,21 +309,39 @@ router.post("/change-password", requireAuth, async (req, res, next) => {
   }
 });
 
+// Fixed minimum response time so the existing-account path (multiple DB writes) and the
+// unknown-account path (single SELECT) cannot be told apart by timing (username enumeration).
+const FORGOT_RESPONSE_FLOOR_MS = (() => {
+  const n = Number(process.env.FORGOT_PASSWORD_RESPONSE_FLOOR_MS);
+  return Number.isFinite(n) && n >= 0 ? Math.min(n, 5000) : 1000;
+})();
+
+function waitForFloor(startedAt) {
+  const remaining = FORGOT_RESPONSE_FLOOR_MS - (Date.now() - startedAt);
+  return remaining > 0 ? new Promise((resolve) => setTimeout(resolve, remaining)) : Promise.resolve();
+}
+
 // POST /api/auth/forgot-password (public, neutral response)
 // Issues a single-use, 30-minute reset token. Delivery is through PASSWORD_RESET_DELIVERY_URL
-// if configured. In non-production the token is returned as devToken for local testing.
+// if configured. devToken is returned only when EXPOSE_RESET_TOKEN=true AND NODE_ENV is not
+// production (explicit local-testing opt-in).
 router.post("/forgot-password", async (req, res, next) => {
+  const startedAt = Date.now();
   try {
     const rawUsername = typeof req.body?.username === "string" ? req.body.username : "";
     const neutral = { ok: true, message: "If the account exists, password reset instructions have been issued." };
-    if (!isValidUsername(rawUsername)) return res.json(neutral);
+    const respondNeutral = async (extra) => {
+      await waitForFloor(startedAt);
+      return res.json(extra ? { ...neutral, ...extra } : neutral);
+    };
+    if (!isValidUsername(rawUsername)) return await respondNeutral();
     const username = normalizeUsername(rawUsername);
 
     const [[user]] = await pool.query(
       `SELECT id, username, status FROM users WHERE username = ? LIMIT 1`,
       [username]
     );
-    if (!user || user.status !== "ACTIVE") return res.json(neutral);
+    if (!user || user.status !== "ACTIVE") return await respondNeutral();
 
     const token = generateToken();
     const tokenHash = hashSessionToken(token);
@@ -345,9 +370,11 @@ router.post("/forgot-password", async (req, res, next) => {
       console.log(`[password-reset] reset requested for ${user.username}; no PASSWORD_RESET_DELIVERY_URL configured.`);
     }
 
-    const exposeDevToken = !isProd || process.env.EXPOSE_RESET_TOKEN === "true";
-    return res.json(exposeDevToken ? { ...neutral, devToken: token, expiresInMinutes: RESET_TOKEN_MINUTES } : neutral);
+    // Explicit local-testing opt-in only; production never returns the token.
+    const exposeDevToken = !isProd && process.env.EXPOSE_RESET_TOKEN === "true";
+    return await respondNeutral(exposeDevToken ? { devToken: token, expiresInMinutes: RESET_TOKEN_MINUTES } : null);
   } catch (err) {
+    await waitForFloor(startedAt).catch(() => {});
     return next(err);
   }
 });
@@ -399,6 +426,8 @@ router.post("/reset-password", async (req, res, next) => {
           `UPDATE users SET password_hash = ?, must_change_password = FALSE, password_changed_at = NOW() WHERE id = ?`,
           [nextHash, row.user_id]
         );
+        // Consume every other outstanding reset token for this user as well.
+        await conn.query(`UPDATE password_resets SET used_at = NOW() WHERE user_id = ? AND used_at IS NULL`, [row.user_id]);
         await conn.query(`DELETE FROM sessions WHERE user_id = ?`, [row.user_id]);
       }
     }

@@ -227,17 +227,19 @@ test("createRateLimitStore uses memory without REDIS_URL and registers health", 
   }
 });
 
-test("login lock falls back to memory when Redis is not configured", async () => {
+test("login lock falls back to memory when Redis is not configured (per username + IP)", async () => {
   const previous = process.env.REDIS_URL;
   delete process.env.REDIS_URL;
   try {
     resetLoginLockMemory();
-    assert.equal(await getLoginLockRemainingMs("unit-user"), 0);
-    for (let i = 0; i < LOGIN_MAX_FAILURES; i++) await recordLoginFailure("unit-user");
-    const remaining = await getLoginLockRemainingMs("unit-user");
+    assert.equal(await getLoginLockRemainingMs("unit-user", "203.0.113.10"), 0);
+    for (let i = 0; i < LOGIN_MAX_FAILURES; i++) await recordLoginFailure("unit-user", "203.0.113.10");
+    const remaining = await getLoginLockRemainingMs("unit-user", "203.0.113.10");
     assert.ok(remaining > 0 && remaining <= 15 * 60 * 1000);
-    await clearLoginFailures("unit-user");
-    assert.equal(await getLoginLockRemainingMs("unit-user"), 0);
+    // An attacker IP must not be able to lock the same username out for other clients.
+    assert.equal(await getLoginLockRemainingMs("unit-user", "198.51.100.20"), 0);
+    await clearLoginFailures("unit-user", "203.0.113.10");
+    assert.equal(await getLoginLockRemainingMs("unit-user", "203.0.113.10"), 0);
   } finally {
     resetLoginLockMemory();
     if (previous !== undefined) process.env.REDIS_URL = previous;

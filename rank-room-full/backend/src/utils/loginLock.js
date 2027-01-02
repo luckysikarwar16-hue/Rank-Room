@@ -1,4 +1,9 @@
-/* Per-username login failure backoff with a temporary lock.
+/* Per-username + client-IP login failure backoff with a temporary lock.
+ *
+ * Keying the lock by BOTH the normalised username and the client IP means a failed-login
+ * burst from one IP can only lock that IP out for that username; another network can still
+ * sign in, so an attacker cannot globally lock a known account (e.g. admin_super) out of
+ * the service. The per-IP auth limiter in server.js still bounds distributed guessing.
  *
  * With REDIS_URL configured, failure counters and locks live in Redis so every API process
  * or cluster worker sees the same lock (protected by a circuit breaker). Without Redis, or
@@ -34,8 +39,12 @@ const breaker = new CircuitBreaker({
 });
 const stats = { redisHits: 0, fallbackHits: 0, errors: 0, lastError: null };
 
-function failKey(username) {
-  const hash = crypto.createHash("sha256").update(String(username)).digest("hex").slice(0, 32);
+function memoryKey(username, ip) {
+  return `${String(username)}\u0000${String(ip || "unknown")}`;
+}
+
+function failKey(username, ip) {
+  const hash = crypto.createHash("sha256").update(memoryKey(username, ip)).digest("hex").slice(0, 32);
   return { fail: `${KEY_PREFIX}fail:${hash}`, lock: `${KEY_PREFIX}lock:${hash}` };
 }
 
@@ -47,42 +56,44 @@ function noteError(err) {
   }
 }
 
-function getMemoryRemainingMs(username, now = Date.now()) {
-  const entry = memory.get(username);
+function getMemoryRemainingMs(username, ip = "", now = Date.now()) {
+  const key = memoryKey(username, ip);
+  const entry = memory.get(key);
   if (!entry) return 0;
   if (entry.lockedUntil && entry.lockedUntil > now) return entry.lockedUntil - now;
   if (entry.lockedUntil || now - entry.firstAt > LOGIN_FAIL_WINDOW_MS) {
-    memory.delete(username);
+    memory.delete(key);
   }
   return 0;
 }
 
-function recordMemoryFailure(username, now = Date.now()) {
-  let entry = memory.get(username);
+function recordMemoryFailure(username, ip = "", now = Date.now()) {
+  const key = memoryKey(username, ip);
+  let entry = memory.get(key);
   if (!entry || now - entry.firstAt > LOGIN_FAIL_WINDOW_MS) {
     entry = { count: 0, firstAt: now, lockedUntil: 0 };
   }
   entry.count += 1;
   if (entry.count >= LOGIN_MAX_FAILURES) entry.lockedUntil = now + LOGIN_LOCK_MS;
-  memory.set(username, entry);
+  memory.set(key, entry);
   if (memory.size > 5000) {
-    for (const [key, val] of memory) {
+    for (const [memKey, val] of memory) {
       if (now - val.firstAt > LOGIN_FAIL_WINDOW_MS && (!val.lockedUntil || val.lockedUntil <= now)) {
-        memory.delete(key);
+        memory.delete(memKey);
       }
     }
   }
 }
 
-function clearMemoryFailures(username) {
-  memory.delete(username);
+function clearMemoryFailures(username, ip = "") {
+  memory.delete(memoryKey(username, ip));
 }
 
-async function getLoginLockRemainingMs(username) {
+async function getLoginLockRemainingMs(username, ip = "") {
   const client = getSharedRedis();
   if (client) {
     try {
-      const pttl = await breaker.execute(() => client.send(["PTTL", failKey(username).lock]));
+      const pttl = await breaker.execute(() => client.send(["PTTL", failKey(username, ip).lock]));
       stats.redisHits += 1;
       return Number(pttl) > 0 ? Number(pttl) : 0;
     } catch (err) {
@@ -90,12 +101,12 @@ async function getLoginLockRemainingMs(username) {
     }
   }
   stats.fallbackHits += 1;
-  return getMemoryRemainingMs(username);
+  return getMemoryRemainingMs(username, ip);
 }
 
-async function recordLoginFailure(username) {
+async function recordLoginFailure(username, ip = "") {
   const now = Date.now();
-  const keys = failKey(username);
+  const keys = failKey(username, ip);
   const client = getSharedRedis();
   let storedInRedis = false;
   if (client) {
@@ -114,13 +125,13 @@ async function recordLoginFailure(username) {
   }
   if (!storedInRedis) stats.fallbackHits += 1;
   // Always mirror in memory so a later Redis outage keeps counting from these failures.
-  recordMemoryFailure(username, now);
+  recordMemoryFailure(username, ip, now);
   return storedInRedis;
 }
 
-async function clearLoginFailures(username) {
-  clearMemoryFailures(username);
-  const keys = failKey(username);
+async function clearLoginFailures(username, ip = "") {
+  clearMemoryFailures(username, ip);
+  const keys = failKey(username, ip);
   const client = getSharedRedis();
   if (!client) return;
   try {
@@ -137,7 +148,7 @@ function getLoginLockHealth() {
     stats: { ...stats },
     circuitBreaker: breaker.getState(),
     memoryEntries: memory.size,
-    policy: { maxFailures: LOGIN_MAX_FAILURES, windowMs: LOGIN_FAIL_WINDOW_MS, lockMs: LOGIN_LOCK_MS }
+    policy: { scope: "username+client-ip", maxFailures: LOGIN_MAX_FAILURES, windowMs: LOGIN_FAIL_WINDOW_MS, lockMs: LOGIN_LOCK_MS }
   };
 }
 
