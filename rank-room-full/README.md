@@ -1,6 +1,8 @@
 # Rank Room (EduPulse)
 
-Multi-institute coaching portal: roles for Super Admin, Institute Owner, Teacher, Parent and Student. It covers batches and rosters, tests and marks, an automatic Rank Room leaderboard, notices, UPI fee collection with owner verification, enquiries, and account recovery. The frontend is plain HTML/CSS/JS and is served by the same Express server as the API.
+Multi-institute coaching portal: roles for Super Admin, Institute Owner, Teacher, Parent and Student. It covers batches and rosters, attendance, tests and marks, an automatic Rank Room leaderboard, notices, UPI fee collection with owner verification, enquiries, and account recovery. The frontend is plain HTML/CSS/JS and is served by the same Express server as the API.
+
+**Project report & feature guide (with screenshots):** [docs/PROJECT-REPORT.md](docs/PROJECT-REPORT.md) · [PDF version](docs/RankRoom-Project-Report.pdf) — written for both customers and teammates.
 
 ## 1. Requirements
 
