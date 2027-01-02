@@ -72,7 +72,8 @@ PID, active cache backend, Redis limiter/lock stats, breakers, DB pool stats and
   pool is no longer needed.
 - `BACKUP_SCHEDULER_ENABLED=false`: the container filesystem is ephemeral, so scheduled file
   backups would be lost on the next deploy.
-- `AUTO_ROLLBACK` stays unset. `EXPOSE_RESET_TOKEN=false`.
+- `AUTO_ROLLBACK` stays unset. `EXPOSE_RESET_TOKEN=false` (production never returns reset
+  tokens; outside production `devToken` additionally requires `EXPOSE_RESET_TOKEN=true`).
 
 ## Environment variables for the app service
 
@@ -94,7 +95,8 @@ PID, active cache backend, Redis limiter/lock stats, breakers, DB pool stats and
 | `RATE_LIMIT_BREAKER_THRESHOLD` / `RATE_LIMIT_BREAKER_RESET_MS` | optional - defaults `3` / `15000` |
 | `LOGIN_LOCK_BREAKER_THRESHOLD` / `LOGIN_LOCK_BREAKER_RESET_MS` | optional - defaults `3` / `15000` |
 | `API_TIMEOUT_MS` | optional - default `30000` (JSON 504 on hung `/api` requests) |
-| `EXPOSE_RESET_TOKEN` | `false` |
+| `EXPOSE_RESET_TOKEN` | `false` (local testing opt-in only; production never returns `devToken`) |
+| `FORGOT_PASSWORD_RESPONSE_FLOOR_MS` | optional - default `1000` (constant-time floor for forgot-password responses) |
 | `JOB_WORKER_ENABLED` | `false` (see above) |
 | `JOB_WORKER_INTERVAL_MS` | optional - default `1000` when the worker is enabled |
 | `BACKUP_SCHEDULER_ENABLED` / `BACKUP_INTERVAL_MS` | `false` / optional default `21600000` |
@@ -195,8 +197,9 @@ get the table from `database/01_schema.sql`.
 
 - `GET https://rank-room-production.up.railway.app/api/health` returns `{"status":"ok"}` and
   the landing page loads.
-- Log in as `owner_demo` / `RankRoom@2026` (or `admin_super` / `RankRoom@2026`), open the
-  dashboard, rank room, fees and enquiries.
+- Log in with the demo accounts using the rotated live credentials kept outside this
+  repository (the seed password in `database/02_seed.sql` is for local evaluation only and no
+  longer works on the live site), open the dashboard, rank room, fees and enquiries.
 - As `admin_super`, call `GET /api/auth/me`, then `GET /api/admin/overview` twice (expect
   `X-Cache: MISS` then `X-Cache: HIT`), then `GET /api/ops/infrastructure` and confirm
   `config.clusterWorkers` is 2, `config.redisConfigured` is true, `cache.backend` is `redis`,
@@ -204,8 +207,9 @@ get the table from `database/01_schema.sql`.
   and repeated calls return both worker PIDs (see the runbook in [SCALING.md](SCALING.md)).
 - Optional low-rate live smoke test (read-only GET, keep it short on Free):
   `node loadtest/load-test.mjs --profile smoke --concurrency 5 --max-rps 8 --ramp-seconds 3 --steady-seconds 15 --confirm-authorized`
-- Change every demo password (they are published in `database/02_seed.sql`), or load only
-  your real data.
+- Change every demo password (the local seed in `database/02_seed.sql` has a documented
+  evaluation password; the live demo passwords were rotated and kept out of the repo), or
+  load only your real data.
 - Password reset delivery stays disabled until `PASSWORD_RESET_DELIVERY_URL` (and optional
   secret) are configured; to process those jobs turn `JOB_WORKER_ENABLED` back on and expect
   the service to stay awake.

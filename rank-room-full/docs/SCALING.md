@@ -6,7 +6,7 @@ what is switched on for the live Railway Free deployment, and how to verify each
 
 | # | Capability | Implementation | Live on Railway Free |
 | --- | --- | --- | --- |
-| 1 | Rate limiting | `express-rate-limit` + Redis-backed shared stores with circuit-breaker fallback, plus per-username login lock | **On** - Redis store, 120 req/min global, 10/min login, 5/15min reset, 5/10min enquiry |
+| 1 | Rate limiting | `express-rate-limit` + Redis-backed shared stores with circuit-breaker fallback, plus per-username + client-IP login lock | **On** - Redis store, 120 req/min global, 10/min login, 5/15min reset, 5/10min enquiry |
 | 2 | Load balancing | Node `cluster` in `backend/src/utils/loadBalancer.js` (`cluster.js` entrypoint) + Nginx/PM2 configs for upstream balancing | **On** - `CLUSTER_WORKERS=2` inside the single container (2 workers, round-robin) |
 | 3 | Auto scaling | CPU-sized `CLUSTER_WORKERS=auto` (1-8), crash-loop restart throttle, stateless workers, `/api/health` + `/api/ready` probes, graceful shutdown | **App-level only** - Railway Free runs 1 replica; no platform autoscaler on Free |
 | 4 | Redis cache | `backend/src/utils/cache.js` - zero-dependency RESP client, Redis + in-memory LRU fallback, cache middleware | **On** - Railway `Redis` service (`redis:8.2`), `cache` backend = `redis`, shared by both workers |
@@ -57,10 +57,13 @@ Limiters are registered in `backend/src/server.js`:
   (threshold 3 failures, 15s reset by default). While Redis is unavailable or the breaker is
   OPEN, the store serves from its per-worker memory store and retries Redis after the reset
   window. Limits may temporarily apply per worker during an outage instead of globally.
-- **Per-username login lock.** `backend/src/utils/loginLock.js` (used by
-  `routes/auth.routes.js`) counts failed logins per username in Redis (hashed key, 15-minute
-  window); after 8 failures the username is locked for 15 minutes even from a new IP. A
-  successful login clears the counter and lock. Memory fallback works the same way per worker.
+- **Per-username + client-IP login lock.** `backend/src/utils/loginLock.js` (used by
+  `routes/auth.routes.js`) counts failed logins per username **and** client IP in Redis
+  (hashed key, 15-minute window); after 8 failures that username is locked from that IP for
+  15 minutes. Another IP can still sign in, so an attacker cannot lock a known account out
+  for everyone (the deployment-wide per-IP login limiter still bounds distributed guesses).
+  A successful login from that IP clears its counter and lock. Memory fallback works the
+  same way per worker.
 - **Proxy awareness.** `TRUST_PROXY=1` is set on Railway so the limiter sees the real client
   IP from the platform edge. Set it to the real hop count if you add Nginx/Caddy in front.
 - **Headers.** Responses include `RateLimit-Policy`, `RateLimit` and, when limited,
@@ -222,8 +225,8 @@ mutation):
 - npm helper: `cd backend && npm run loadtest:smoke` (runs against production with default
   smoke profile - prefer a short low-rate run on the Free plan).
 
-Default path mix: `/`, `/style.css?v=4`, `/js/core.js?v=3`, `/js/auth.js?v=3`,
-`/js/landing.js?v=3`, `/favicon.svg`, `/api/health`. `/api/health` and static assets are not
+Default path mix: `/`, `/style.css?v=4`, `/js/core.js?v=4`, `/js/auth.js?v=4`,
+`/js/landing.js?v=4`, `/favicon.svg`, `/api/health`. `/api/health` and static assets are not
 rate limited; other `/api/*` paths count against 120 req/min per IP on production, so keep
 production runs low-rate or point the tool at a local server with raised limits.
 
@@ -271,9 +274,10 @@ for all of the above:
   or self-hosting with `deploy/nginx.conf` / `deploy/pm2.config.cjs`.
 - The project now uses **3 of the 3 free services** (MySQL, Redis, rank-room) and 2 of the
   allowed volumes (MySQL, Redis). Adding another service requires removing one or upgrading.
-- If Redis itself is down or sleeping, rate limits and the login lock fall back to
-  per-worker memory (so limits are enforced per worker), and the cache falls back to memory;
-  service continues without errors. The first request after Redis wakes may take a moment.
+- If Redis itself is down or sleeping, rate limits and the per-username + client-IP login
+  lock fall back to per-worker memory (so limits are enforced per worker), and the cache
+  falls back to memory; service continues without errors. The first request after Redis
+  wakes may take a moment.
 - The job worker and automatic backup scheduler stay off on Free; see `docs/FREE-HOSTING.md`
   and the backup notes in the project report.
 
