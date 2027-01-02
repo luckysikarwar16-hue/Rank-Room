@@ -408,7 +408,7 @@ A safe probe against the live site (`qa/security-probe.cjs`) reported **22 OK, 0
 
 ## 12. Live demo — how to explore
 
-**Website:** https://rank-room-production.up.railway.app
+**Website:** [rank-room-production.up.railway.app](https://rank-room-production.up.railway.app)
 
 All demo accounts use the password **`RankRoom@2026`** (evaluation only):
 
@@ -469,7 +469,7 @@ npm start        # local server on http://localhost:3000 (serves frontend + API)
 
 ## Appendix — screenshot index
 
-All screenshots in this report are stored in [`docs/screenshots/`](screenshots/) and were captured from the live Rank Room site (desktop at 1920×940; mobile at 390×844; tablet at 768×1024; Super Admin at 1440×900).
+All screenshots in this report are stored in [`docs/screenshots/`](https://github.com/luckysikarwar16-hue/Rank-Room/tree/main/rank-room-full/docs/screenshots) and were captured from the live Rank Room site (desktop at 1920×940; mobile at 390×844; tablet at 768×1024; Super Admin at 1440×900).
 
 | File | Shows |
 | --- | --- |
